@@ -24,14 +24,18 @@ description: Build this project's Waydroid Android 17 NVIDIA vendor image and it
 `scripts/build.sh` 默认使用 Ninja、4 个构建 job、4 CPU 时间配额及 4 CPU 亲和、32 GiB 硬内存上限，
 不额外交换，nice 10、I/O idle。可用 `WAYDROID_BUILD_EXECUTOR`、`WAYDROID_BUILD_JOBS`、
 `WAYDROID_BUILD_CPUS`、`WAYDROID_BUILD_CPUSET`、`WAYDROID_BUILD_MEMORY` 显式调整。
+`WAYDROID_BUILD_MEMORY_SWAP` 是 Podman 的内存＋交换总上限，默认等于 `WAYDROID_BUILD_MEMORY`（无额外交换）。
 亲和由容器内 `taskset` 设置；本机 rootless cgroup 未开放 cpuset controller，不能用 `--cpuset-cpus`。
 Blueprint 的 visitor 上限为 `runtime.NumCPU()*2`，单独设置 CPU 时间配额不会限制此处看到的 CPU 数量。
 
 Go 默认 `GOMEMLIMIT=10GiB`、`GOGC=10`，由 `WAYDROID_BUILD_GOMEMLIMIT` / `WAYDROID_BUILD_GOGC` 覆盖。
 `build_soong` 补丁将二者显式转发给 `env -i` 启动的 `soong_build`；Go 软目标不是 RSS 上限。
-本机完整 Soong 分析仍曾触及 24 GiB 硬上限，不能把这些默认值写成已解决全树构建。
+完整 Soong/Kati 图在这台机器上用 4 CPU、36 GiB 内存、48 GiB 内存＋交换总上限生成成功；
+宿主当时约有 52 GiB 可用，优先使用现有 zram，实际交换峰值约 294 MiB。不得在宿主余量不足时照搬预算。
 Siso 也曾仅图调度占用约 18 GiB RSS，使 20 GiB 容器中的 Java 编译被 OOM 杀死；日常桌面使用保留 Ninja 和资源限制。
 OOM 后先看 cgroup 峰值与实际阶段，不循环自动加预算，不用 aapt2 等小目标通过代替 vendor 验收。
+Ninja 对 Soong 启动命令做哈希，`build_blueprint` 补丁固定环境变量赋值顺序。两遍之间可用
+`m --enforce-no-reanalysis` 阻止意外的 Soong 重分析；它不跳过合法的 Kati 刷新，也不替代 `vendorimage`。
 
 ### 已冻结输入的缓存增量
 

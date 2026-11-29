@@ -2,10 +2,11 @@
 
 当前状态、测试结果和移植记录见 `reports/porting.md`；构建、测试、发版流程见 `.agents/skills/`。
 
-## 现状（2026-11-12）
+## 现状（2026-11-30）
 
 - system：保留 ATV LineageOS 24.0 GAPPS `20261017`，SPL `2026-10-01`。已移植的系统安全源码另行保存，未部署，不声明完整 11 月 ASB；正式 system 签名与现有数据兼容仍需单独解决。
 - vendor：Mesa `26.2.6` 维护构建，保留本地图形/计算多队列；ANGLE → NVK、HWUI skiavk、NVDEC 硬解及 H.264/HEVC/AV1 NVENC 硬编，配套当前共享 Rust RM 与 Codec2 服务。
+- NVIDIA：支持新的精确版本 `620.73.04`，既有版本条目保留；不存在精确条目的驱动仍拒绝启动。
 - Codec2 编码核心使用 Rust，五种输入格式与 H.264/HEVC/AV1 已验证；能力枚举与 XML 使用同一快照，组件列表保持 4 解码 + 3 编码。
 - Codec2 seccomp 策略补齐日志 socket/connect 权限；冷启动与稳态 syscall 按实参核对，Surface 解码与网页编码有独立回归门禁。
 - Codec2 解码驱动使用 Rust：多显示帧逐帧交付；启动/回放 CSD 上限 2 MiB；gralloc 外壳、元数据与平面范围完整校验。VP9 superframe 的 ByteBuffer/Surface 两条路径与 Chrome 60 秒 VP9 播放已实测。

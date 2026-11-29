@@ -1,0 +1,614 @@
+From 8b37d2f2aae40e5d2ef369f0e4ab58b732f00e3b Mon Sep 17 00:00:00 2001
+From: cagedbird043 <cagedbird043@gmail.com>
+Date: Mon, 30 Nov 2026 02:19:09 +0800
+Subject: [PATCH] =?utf-8?q?=E9=80=82=E9=85=8D=20NVIDIA=20620.73.04=20?=
+ =?utf-8?q?=E7=9A=84=E7=B2=BE=E7=A1=AE=20RM=20ABI?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+按官方精确标签的双位宽 C 探针登记通道组和上下文共享结构，新增保留字段由现有打包器清零。
+保留 R615 及更早版本的映射和未知版本拒绝逻辑，验证不同版本的下发字节布局。
+---
+ .../driver-source/native/COMPATIBILITY.md     |   2 +-
+ .../driver-source/native/src/abi.rs           |   8 +-
+ .../driver-source/native/src/compat.rs        |  51 ++-
+ .../driver-source/native/src/compat_data.rs   | 299 ++++++++++++++++++
+ .../native/tools/compat-provenance.json       |  74 ++++-
+ 5 files changed, 418 insertions(+), 16 deletions(-)
+
+diff --git a/nvidia-prolapse/driver-source/native/COMPATIBILITY.md b/nvidia-prolapse/driver-source/native/COMPATIBILITY.md
+index b68ed145d8d3cb4d0c4171776e5bab7ac8f0d692..cc3c2bcdab97c2a9891e8fdb5fb1fe06578ba602 100644
+--- a/nvidia-prolapse/driver-source/native/COMPATIBILITY.md
++++ b/nvidia-prolapse/driver-source/native/COMPATIBILITY.md
+@@ -16,7 +16,7 @@ all-driver runtime promotion. Earlier rental records retain their source hashes.
+ 
+ ## Exact ABI and capability decisions
+ 
+-`src/compat.rs` and generated `compat_data.rs` select an exact release from independently compiled public C declarations, preserving branch backports. The union contains335 recognized versions;225 have complete client ABI evidence.110 older versions and every unknown version fail before opening a device. Of the225,137 have the fixed semaphore-fence interface used here; the other88 require a different synchronization implementation. Regenerate with `tools/generate-compat.py`; inputs/provenance stay private.
++`src/compat.rs` and generated `compat_data.rs` select an exact release from independently compiled public C declarations, preserving branch backports. The union contains 336 recognized versions; 226 have complete client ABI evidence. The other 110 and every unknown version fail before opening a device. Of the 226, 138 have the fixed semaphore-fence interface used here; the other 88 require a different synchronization implementation. Regenerate with `tools/generate-compat.py`.
+ 
+ `src/capabilities.rs` intersects explicit known classes with the RM class list and checks the queried ISA against the supported3D/compute pair. RM ISA is not converted arithmetically to SM: GB20x0xa04/0xc00 meansSM120, GA1000x802 meansSM80, and TU116/TU1170x703 meansSM75 while preserving the real chipset identity. Copy engines are selected through the queried graphics partner list and matching per-engine class list, then allocated with version1 and the discovered engine ordinal; an absent or ambiguous partner fails explicitly. Maxwell/Pascal use pre-Volta submission; Volta and newer use a selected USERMODE class. Unknown families fail by name. Host module flavour, exact PCI/subsystem membership, platform and execution remain independent requirements; consult `build/gpu-coverage/matrix.md` from the repository root.
+ 
+diff --git a/nvidia-prolapse/driver-source/native/src/abi.rs b/nvidia-prolapse/driver-source/native/src/abi.rs
+index e6c96fbca358fe89b7df91183cb52f172a81a400..cacc2b6ed55346006aef87a91127cbe10ca516f4 100644
+--- a/nvidia-prolapse/driver-source/native/src/abi.rs
++++ b/nvidia-prolapse/driver-source/native/src/abi.rs
+@@ -382,7 +382,7 @@ pub struct StaticBar1Info {
+ }
+ 
+ /// NV0080_CTRL_FIFO_GET_ENGINE_CONTEXT_PROPERTIES_PARAMS (ctrl0080fifo.h);
+-/// identical in all 225 public tags (tools/probe-zcull.py).
++/// identical across the measured public tags (tools/probe-zcull.py).
+ #[repr(C)]
+ #[derive(Default)]
+ pub struct EngineContextProperties {
+@@ -392,7 +392,7 @@ pub struct EngineContextProperties {
+ }
+ 
+ /// NV2080_CTRL_GR_GET_ZCULL_INFO_PARAMS (ctrl2080gr.h): ten NvU32 fields in
+-/// header order, identical in all 225 public tags (tools/probe-zcull.py).
++/// header order, identical across the measured public tags (tools/probe-zcull.py).
+ /// Same order as Mesa's nv_zcull_device_info / drm_nouveau_get_zcull_info
+ /// (nv_device_info.h:17-30) without the trailing ctxsw size/alignment.
+ #[repr(C)]
+@@ -410,8 +410,8 @@ pub struct ZcullInfo {
+     pub subregion_height_align_pixels: u32,
+ }
+ 
+-/// NV2080_CTRL_GR_CTXSW_ZCULL_BIND_PARAMS (ctrl2080gr.h); identical in all
+-/// 225 public tags (tools/probe-zcull.py).
++/// NV2080_CTRL_GR_CTXSW_ZCULL_BIND_PARAMS (ctrl2080gr.h); identical across the
++/// measured public tags (tools/probe-zcull.py).
+ #[repr(C)]
+ #[derive(Default)]
+ pub struct ZcullBind {
+diff --git a/nvidia-prolapse/driver-source/native/src/compat.rs b/nvidia-prolapse/driver-source/native/src/compat.rs
+index 55977c21ef2052142ebe7b3635cc9cf3120d34c4..3a5cfd3275d028d4aff36b2a26e5744bde36df0c 100644
+--- a/nvidia-prolapse/driver-source/native/src/compat.rs
++++ b/nvidia-prolapse/driver-source/native/src/compat.rs
+@@ -576,7 +576,7 @@ mod tests {
+         }
+         assert_eq!(
+             (present, size_only, with_range, with_wc),
+-            (90, 2, 88, 57),
++            (91, 2, 89, 58),
+             "update only after rerunning the exact-tag static BAR1 C oracle"
+         );
+     }
+@@ -925,7 +925,7 @@ mod tests {
+             assert_eq!(wire.bytes, [0x22, 0, 0, 0, 10, 0, 0, 0], "{version}");
+             checked += 1;
+         }
+-        assert_eq!(checked, 225);
++        assert_eq!(checked, 226);
+     }
+     #[test]
+     fn cpu_unmap_cookie_preserves_full_width_and_public_status_offset() {
+@@ -964,7 +964,7 @@ mod tests {
+             checked += 1;
+         }
+         assert_eq!(
+-            checked, 225,
++            checked, 226,
+             "update only after running the exact-tag C oracle"
+         );
+     }
+@@ -1106,23 +1106,24 @@ mod tests {
+             external += usize::from(crate::external::validate_compat(c).is_ok());
+             fences += usize::from(crate::fences::validate_compat(c).is_ok());
+         }
+-        assert_eq!(clients, 225);
+-        assert_eq!(external, 225);
+-        assert_eq!(fences, 137);
++        assert_eq!(clients, 226);
++        assert_eq!(external, 226);
++        assert_eq!(fences, 138);
+     }
+     #[test]
+     fn exact_membership_and_unknown_version_are_distinct() {
+-        assert_eq!(data::VERSIONS.len(), 335);
++        assert_eq!(data::VERSIONS.len(), 336);
+         assert_eq!(
+             data::VERSIONS
+                 .iter()
+                 .filter(|(v, _)| Compat::for_version(v).unwrap().require_client_abi().is_ok())
+                 .count(),
+-            225
++            226
+         );
+         assert!(Compat::for_version("580.94.13").is_ok());
+         assert!(Compat::for_version("580.94.14").is_err());
+         assert!(Compat::for_version("615.999").is_err());
++        assert!(Compat::for_version("620.73.05").is_err());
+         assert!(Compat::for_version("470.256.02")
+             .unwrap()
+             .require_client_abi()
+@@ -1141,6 +1142,40 @@ mod tests {
+         }
+     }
+     #[test]
++    fn r620_allocations_zero_reserved_handles_and_relocate_internal_flags() {
++        let group = abi::ChannelGroup {
++            vaspace: 0x1122_3344,
++            flags: 0x8877_6655,
++            ..Default::default()
++        };
++        let context = abi::ContextShare {
++            vaspace: group.vaspace,
++            flags: 2,
++            subcontext: 7,
++        };
++        for (version, group_size, context_size) in
++            [("615.78.08", 28, 12), ("620.73.04", 32, 16)]
++        {
++            let c = Compat::for_version(version).unwrap();
++            c.require_client_abi().unwrap();
++            let group_wire = c
++                .pack(c.allocation_layout(0xa06c, 28).unwrap().unwrap(), &group)
++                .unwrap();
++            let context_wire = c
++                .pack(c.allocation_layout(0x9067, 12).unwrap().unwrap(), &context)
++                .unwrap();
++            let mut expected_group = vec![0; group_size];
++            expected_group[8..12].copy_from_slice(&group.vaspace.to_ne_bytes());
++            expected_group[group_size - 4..].copy_from_slice(&group.flags.to_ne_bytes());
++            let mut expected_context = vec![0; context_size];
++            expected_context[..4].copy_from_slice(&context.vaspace.to_ne_bytes());
++            expected_context[4..8].copy_from_slice(&context.flags.to_ne_bytes());
++            expected_context[8..12].copy_from_slice(&context.subcontext.to_ne_bytes());
++            assert_eq!(group_wire.bytes, expected_group, "{version}");
++            assert_eq!(context_wire.bytes, expected_context, "{version}");
++        }
++    }
++    #[test]
+     fn every_field_fits_and_current_rust_sizes_match_census() {
+         for (_, profile) in data::VERSIONS {
+             for (_, layout) in profile.layouts {
+diff --git a/nvidia-prolapse/driver-source/native/src/compat_data.rs b/nvidia-prolapse/driver-source/native/src/compat_data.rs
+index 833d4a44e6ba8703dce1e34b5001f65e5d9b74b2..a1715d835b7ef38164e6c815bb6fa54f6ebacb72 100644
+--- a/nvidia-prolapse/driver-source/native/src/compat_data.rs
++++ b/nvidia-prolapse/driver-source/native/src/compat_data.rs
+@@ -740,6 +740,22 @@ Field { name: "bIsCallingContextVgpuPlugin", offset: 16, len: 1 },
+ Field { name: "reserved", offset: 20, len: 4 },
+ Field { name: "internalFlags", offset: 24, len: 4 },
+ ] };
++static L91: Layout = Layout { name: "NV_CHANNEL_GROUP_ALLOCATION_PARAMETERS", size: 32, fields: &[
++Field { name: "hObjectError", offset: 0, len: 4 },
++Field { name: "hObjectEccError", offset: 4, len: 4 },
++Field { name: "hVASpace", offset: 8, len: 4 },
++Field { name: "engineType", offset: 12, len: 4 },
++Field { name: "bIsCallingContextVgpuPlugin", offset: 16, len: 1 },
++Field { name: "reserved", offset: 20, len: 4 },
++Field { name: "reserved2", offset: 24, len: 4 },
++Field { name: "internalFlags", offset: 28, len: 4 },
++] };
++static L92: Layout = Layout { name: "NV_CTXSHARE_ALLOCATION_PARAMETERS", size: 16, fields: &[
++Field { name: "hVASpace", offset: 0, len: 4 },
++Field { name: "flags", offset: 4, len: 4 },
++Field { name: "subctxId", offset: 8, len: 4 },
++Field { name: "reserved", offset: 12, len: 4 },
++] };
+ static P0: Profile = Profile { layouts: &[
+ ("NvNotification", &L0),
+ ("drm_nvidia_gem_import_nvkms_memory_params", &L1),
+@@ -4519,6 +4535,288 @@ static P20: Profile = Profile { layouts: &[
+ ("ioctl_rm_unmap_memory", 3223340623),
+ ("ioctl_rm_unmap_memory_dma", 3224389208),
+ ] };
++static P21: Profile = Profile { layouts: &[
++("NV0000_CTRL_CLIENT_GET_ADDR_SPACE_TYPE_PARAMS", &L9),
++("NV0000_CTRL_GPU_GET_ID_INFO_V2_PARAMS", &L10),
++("NV0000_CTRL_OS_UNIX_EXPORT_OBJECT", &L11),
++("NV0000_CTRL_OS_UNIX_EXPORT_OBJECT_TO_FD_PARAMS", &L12),
++("NV0000_CTRL_OS_UNIX_IMPORT_OBJECT_FROM_FD_PARAMS", &L13),
++("NV0005_ALLOC_PARAMETERS", &L14),
++("NV0080_ALLOC_PARAMETERS", &L15),
++("NV0080_CTRL_BSP_GET_CAPS_PARAMS_V2", &L16),
++("NV0080_CTRL_FIFO_GET_ENGINE_CONTEXT_PROPERTIES_PARAMS", &L17),
++("NV0080_CTRL_GPU_GET_CLASSLIST_PARAMS", &L18),
++("NV2080_ALLOC_PARAMETERS", &L19),
++("NV2080_CTRL_EVENT_SET_NOTIFICATION_PARAMS", &L20),
++("NV2080_CTRL_EVENT_SET_TRIGGER_FIFO_PARAMS", &L21),
++("NV2080_CTRL_FB_GET_INFO_PARAMS", &L22),
++("NV2080_CTRL_FB_GET_SEMAPHORE_SURFACE_LAYOUT_PARAMS", &L66),
++("NV2080_CTRL_FB_GET_STATIC_BAR1_INFO_PARAMS", &L85),
++("NV2080_CTRL_FB_INFO", &L23),
++("NV2080_CTRL_GPU_GET_ENGINE_CLASSLIST_PARAMS", &L24),
++("NV2080_CTRL_GPU_GET_ENGINE_PARTNERLIST_PARAMS", &L25),
++("NV2080_CTRL_GPU_GET_NAME_STRING_PARAMS", &L88),
++("NV2080_CTRL_GR_CTXSW_ZCULL_BIND_PARAMS", &L27),
++("NV2080_CTRL_GR_GET_GPC_MASK_PARAMS", &L28),
++("NV2080_CTRL_GR_GET_INFO_PARAMS", &L29),
++("NV2080_CTRL_GR_GET_TPC_MASK_PARAMS", &L30),
++("NV2080_CTRL_GR_GET_ZCULL_INFO_PARAMS", &L31),
++("NV2080_CTRL_GR_INFO", &L32),
++("NV2080_CTRL_GR_ROUTE_INFO", &L33),
++("NV2080_CTRL_MC_GET_ARCH_INFO_PARAMS", &L34),
++("NV2080_CTRL_PERF_BOOST_PARAMS", &L35),
++("NV2080_CTRL_TIMER_GET_TIME_PARAMS", &L36),
++("NVA06C_CTRL_GPFIFO_SCHEDULE_PARAMS", &L83),
++("NVA06F_CTRL_BIND_PARAMS", &L38),
++("NVA06F_CTRL_GPFIFO_SCHEDULE_PARAMS", &L84),
++("NVB0B5_ALLOCATION_PARAMETERS", &L40),
++("NVC0B5_ALLOCATION_PARAMETERS", &L41),
++("NVC1B5_ALLOCATION_PARAMETERS", &L42),
++("NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN_PARAMS", &L43),
++("NVOS00_PARAMETERS", &L44),
++("NVOS21_PARAMETERS", &L67),
++("NVOS33_PARAMETERS", &L46),
++("NVOS34_PARAMETERS", &L47),
++("NVOS46_PARAMETERS", &L86),
++("NVOS47_PARAMETERS", &L77),
++("NVOS54_PARAMETERS", &L50),
++("NV_BSP_ALLOCATION_PARAMETERS", &L51),
++("NV_CHANNELGPFIFO_ALLOCATION_PARAMETERS", &L89),
++("NV_CHANNEL_GROUP_ALLOCATION_PARAMETERS", &L91),
++("NV_CTXSHARE_ALLOCATION_PARAMETERS", &L92),
++("NV_HOPPER_USERMODE_A_PARAMS", &L65),
++("NV_MEMORY_ALLOCATION_PARAMS", &L72),
++("NV_MEMORY_DESC_PARAMS", &L56),
++("NV_MEMORY_VIRTUAL_ALLOCATION_PARAMS", &L57),
++("NV_SEMAPHORE_SURFACE_ALLOC_PARAMETERS", &L69),
++("NV_SEMAPHORE_SURFACE_CTRL_BIND_CHANNEL_PARAMS", &L78),
++("NV_SEMAPHORE_SURFACE_CTRL_SET_VALUE_PARAMS", &L71),
++("NV_SEMAPHORE_SURFACE_CTRL_UNBIND_CHANNEL_PARAMS", &L79),
++("NV_VASPACE_ALLOCATION_PARAMETERS", &L87),
++("NvKmsKapiPrivExportMemoryParams", &L59),
++("NvKmsKapiPrivImportMemoryParams", &L60),
++("NvKmsKapiPrivImportSemaphoreSurfaceParams", &L73),
++("NvKmsKapiPrivSurfaceParams", &L61),
++("NvNotification", &L0),
++("drm_nvidia_gem_export_dmabuf_memory_params", &L6),
++("drm_nvidia_gem_export_nvkms_memory_params", &L2),
++("drm_nvidia_gem_identify_object_params", &L8),
++("drm_nvidia_gem_import_nvkms_memory_params", &L1),
++("drm_nvidia_semsurf_fence_create_params", &L74),
++("drm_nvidia_semsurf_fence_ctx_create_params", &L75),
++("drm_nvidia_semsurf_fence_wait_params", &L76),
++("nv_ioctl_alloc_os_event_t", &L62),
++("nv_ioctl_card_info_t", &L3),
++("nv_ioctl_free_os_event_t", &L63),
++("nv_ioctl_nvos33_parameters_with_fd", &L64),
++("nv_ioctl_register_fd_t", &L7),
++("nv_ioctl_rm_api_version_t", &L4),
++("nv_pci_info_t", &L5),
++], constants: &[
++("ADDR_SPACE_TYPE_SYSMEM", 1),
++("ADDR_SPACE_TYPE_VIDMEM", 2),
++("BLACKWELL_A", 52631),
++("BLACKWELL_B", 52887),
++("BLACKWELL_CHANNEL_GPFIFO_A", 51567),
++("BLACKWELL_CHANNEL_GPFIFO_B", 51823),
++("BLACKWELL_COMPUTE_A", 52672),
++("BLACKWELL_COMPUTE_B", 52928),
++("BLACKWELL_DMA_COPY_A", 51637),
++("BLACKWELL_DMA_COPY_B", 51893),
++("BLACKWELL_INLINE_TO_MEMORY_A", 52544),
++("BLACKWELL_USERMODE_A", 51041),
++("DRM_IOCTL_GEM_CLOSE", 1074291721),
++("DRM_IOCTL_NVIDIA_GEM_EXPORT_DMABUF_MEMORY", 3222824013),
++("DRM_IOCTL_NVIDIA_GEM_EXPORT_NVKMS_MEMORY", 3222824009),
++("DRM_IOCTL_NVIDIA_GEM_IDENTIFY_OBJECT", 3221775438),
++("DRM_IOCTL_NVIDIA_GEM_IMPORT_NVKMS_MEMORY", 3223348289),
++("DRM_IOCTL_NVIDIA_SEMSURF_FENCE_CREATE", 3222824021),
++("DRM_IOCTL_NVIDIA_SEMSURF_FENCE_CTX_CREATE", 3223348308),
++("DRM_IOCTL_NVIDIA_SEMSURF_FENCE_WAIT", 1075340374),
++("DRM_IOCTL_PRIME_FD_TO_HANDLE", 3222037550),
++("DRM_IOCTL_PRIME_HANDLE_TO_FD", 3222037549),
++("DRM_NVIDIA_GEM_EXPORT_DMABUF_MEMORY", 13),
++("DRM_NVIDIA_GEM_EXPORT_NVKMS_MEMORY", 9),
++("DRM_NVIDIA_GEM_IDENTIFY_OBJECT", 14),
++("DRM_NVIDIA_GEM_IMPORT_NVKMS_MEMORY", 1),
++("DRM_NVIDIA_SEMSURF_FENCE_CREATE", 21),
++("DRM_NVIDIA_SEMSURF_FENCE_CTX_CREATE", 20),
++("DRM_NVIDIA_SEMSURF_FENCE_WAIT", 22),
++("FERMI_CONTEXT_SHARE_A", 36967),
++("FERMI_TWOD_A", 36909),
++("FERMI_VASPACE_A", 37105),
++("HOPPER_USERMODE_A", 50785),
++("KEPLER_CHANNEL_GROUP_A", 41068),
++("KEPLER_INLINE_TO_MEMORY_B", 41280),
++("LAYOUT_CAPS_64BIT_SEMAPHORES_SUPPORTED", 2),
++("LAYOUT_CAPS_MONITORED_FENCE_SUPPORTED", 1),
++("NV0000_CTRL_CMD_CLIENT_GET_ADDR_SPACE_TYPE", 3329),
++("NV0000_CTRL_CMD_GPU_GET_ID_INFO_V2", 517),
++("NV0000_CTRL_CMD_OS_UNIX_EXPORT_OBJECT_TO_FD", 15621),
++("NV0000_CTRL_CMD_OS_UNIX_IMPORT_OBJECT_FROM_FD", 15622),
++("NV0000_CTRL_OS_UNIX_EXPORT_OBJECT_TYPE_RM", 1),
++("NV0080_CTRL_BSP_CAPS_TBL_SIZE", 8),
++("NV0080_CTRL_CMD_BSP_GET_CAPS_V2", 8395778),
++("NV0080_CTRL_CMD_FIFO_GET_ENGINE_CONTEXT_PROPERTIES", 8394503),
++("NV0080_CTRL_CMD_GPU_GET_CLASSLIST", 8389121),
++("NV0080_CTRL_FIFO_GET_ENGINE_CONTEXT_PROPERTIES_ENGINE_ID_GRAPHICS_ZCULL", 8),
++("NV01_DEVICE_0", 128),
++("NV01_EVENT", 5),
++("NV01_EVENT_NONSTALL_INTR", 134217728),
++("NV01_EVENT_OS_EVENT", 121),
++("NV01_EVENT_SUBDEVICE_SPECIFIC", 536870912),
++("NV01_EVENT_WITHOUT_EVENT_DATA", 268435456),
++("NV01_MEMORY_LOCAL_USER", 64),
++("NV01_MEMORY_SYSTEM", 62),
++("NV01_MEMORY_VIRTUAL", 112),
++("NV01_ROOT_CLIENT", 65),
++("NV2080_CTRL_CMD_EVENT_SET_NOTIFICATION", 545260289),
++("NV2080_CTRL_CMD_EVENT_SET_TRIGGER_FIFO", 545260296),
++("NV2080_CTRL_CMD_FB_GET_INFO", 545264385),
++("NV2080_CTRL_CMD_FB_GET_SEMAPHORE_SURFACE_LAYOUT", 545264466),
++("NV2080_CTRL_CMD_FB_GET_STATIC_BAR1_INFO", 545264468),
++("NV2080_CTRL_CMD_GPU_GET_ENGINE_CLASSLIST", 545259812),
++("NV2080_CTRL_CMD_GPU_GET_ENGINE_PARTNERLIST", 545259847),
++("NV2080_CTRL_CMD_GPU_GET_NAME_STRING", 545259792),
++("NV2080_CTRL_CMD_GR_CTXSW_ZCULL_BIND", 545264136),
++("NV2080_CTRL_CMD_GR_GET_GPC_MASK", 545264170),
++("NV2080_CTRL_CMD_GR_GET_INFO", 545264129),
++("NV2080_CTRL_CMD_GR_GET_TPC_MASK", 545264171),
++("NV2080_CTRL_CMD_GR_GET_ZCULL_INFO", 545264134),
++("NV2080_CTRL_CMD_MC_GET_ARCH_INFO", 545265409),
++("NV2080_CTRL_CMD_PERF_BOOST", 545267722),
++("NV2080_CTRL_CMD_TIMER_GET_TIME", 545260547),
++("NV2080_CTRL_CTXSW_ZCULL_MODE_SEPARATE_BUFFER", 2),
++("NV2080_CTRL_EVENT_SET_NOTIFICATION_ACTION_DISABLE", 0),
++("NV2080_CTRL_EVENT_SET_NOTIFICATION_ACTION_REPEAT", 2),
++("NV2080_CTRL_FB_INFO_INDEX_RAM_SIZE", 7),
++("NV2080_CTRL_GPU_GET_NAME_STRING_FLAGS_TYPE_ASCII", 0),
++("NV2080_CTRL_GPU_MAX_ENGINE_PARTNERS", 32),
++("NV2080_CTRL_GR_INFO_INDEX_LITTER_NUM_SM_PER_TPC", 32),
++("NV2080_CTRL_GR_INFO_INDEX_MAX_WARPS_PER_SM", 13),
++("NV2080_CTRL_GR_INFO_INDEX_SM_VERSION", 12),
++("NV2080_CTRL_PERF_BOOST_DURATION_MAX", 3600),
++("NV2080_CTRL_PERF_BOOST_FLAGS_ASYNC_YES", 1),
++("NV2080_CTRL_PERF_BOOST_FLAGS_CMD_BOOST_TO_MAX", 2),
++("NV2080_CTRL_PERF_BOOST_FLAGS_CMD_CLEAR", 0),
++("NV2080_ENGINE_TYPE_COPY0", 9),
++("NV2080_ENGINE_TYPE_COPY1", 10),
++("NV2080_ENGINE_TYPE_COPY10", 52),
++("NV2080_ENGINE_TYPE_COPY11", 53),
++("NV2080_ENGINE_TYPE_COPY12", 54),
++("NV2080_ENGINE_TYPE_COPY13", 55),
++("NV2080_ENGINE_TYPE_COPY14", 56),
++("NV2080_ENGINE_TYPE_COPY15", 57),
++("NV2080_ENGINE_TYPE_COPY16", 58),
++("NV2080_ENGINE_TYPE_COPY17", 59),
++("NV2080_ENGINE_TYPE_COPY18", 60),
++("NV2080_ENGINE_TYPE_COPY19", 61),
++("NV2080_ENGINE_TYPE_COPY2", 11),
++("NV2080_ENGINE_TYPE_COPY3", 12),
++("NV2080_ENGINE_TYPE_COPY4", 13),
++("NV2080_ENGINE_TYPE_COPY5", 14),
++("NV2080_ENGINE_TYPE_COPY6", 15),
++("NV2080_ENGINE_TYPE_COPY7", 16),
++("NV2080_ENGINE_TYPE_COPY8", 17),
++("NV2080_ENGINE_TYPE_COPY9", 18),
++("NV2080_ENGINE_TYPE_GRAPHICS", 1),
++("NV2080_ENGINE_TYPE_NVDEC0", 19),
++("NV2080_GPU_MAX_NAME_STRING_LENGTH", 64),
++("NV2080_NOTIFIERS_FIFO_EVENT_MTHD", 35),
++("NV2080_NOTIFIERS_GR0", 12),
++("NV20_SUBDEVICE_0", 8320),
++("NVA06C_CTRL_CMD_GPFIFO_SCHEDULE", 2691432705),
++("NVA06F_CTRL_CMD_BIND", 2691629316),
++("NVA06F_CTRL_CMD_GPFIFO_SCHEDULE", 2691629315),
++("NVA06F_NOTIFIERS_RC", 0),
++("NVA16F_NOTIFIERS_RC", 0),
++("NVB06F_NOTIFIERS_RC", 0),
++("NVB0B5_ALLOCATION_PARAMETERS_VERSION_0", 0),
++("NVB0B5_ALLOCATION_PARAMETERS_VERSION_1", 1),
++("NVC06F_NOTIFIERS_RC", 0),
++("NVC361_NOTIFY_CHANNEL_PENDING", 144),
++("NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN", 3278831880),
++("NVC36F_NOTIFIERS_RC", 0),
++("NVC46F_NOTIFIERS_RC", 0),
++("NVC56F_NOTIFIERS_RC", 0),
++("NVC86F_NOTIFIERS_RC", 0),
++("NVC96F_GP_ENTRY1_LENGTH_shift", 10),
++("NVC96F_GP_ENTRY1_LEVEL_shift", 9),
++("NVC96F_GP_ENTRY1_SYNC_shift", 31),
++("NVC96F_MEM_OP_A", 40),
++("NVC96F_MEM_OP_D_OPERATION_shift", 27),
++("NVC96F_NOTIFIERS_RC", 0),
++("NVC96F_SEM_ADDR_LO", 92),
++("NVC96F_SEM_EXECUTE", 108),
++("NVC96F_SEM_EXECUTE_OPERATION_RELEASE", 1),
++("NVC96F_SEM_EXECUTE_PAYLOAD_SIZE_shift", 24),
++("NVC96F_SEM_EXECUTE_RELEASE_WFI_shift", 20),
++("NVCA6F_NOTIFIERS_RC", 0),
++("NVOS32_ALLOC_FLAGS_ALIGNMENT_FORCE", 256),
++("NVOS32_ALLOC_FLAGS_IGNORE_BANK_PLACEMENT", 1),
++("NVOS32_ALLOC_FLAGS_MAP_NOT_REQUIRED", 32768),
++("NVOS32_ALLOC_FLAGS_MEMORY_HANDLE_PROVIDED", 16384),
++("NVOS32_ALLOC_FLAGS_PERSISTENT_VIDMEM", 65536),
++("NVOS32_ATTR2_GPU_CACHEABLE_NO", 8),
++("NVOS32_ATTR2_GPU_CACHEABLE_YES", 4),
++("NVOS32_ATTR2_ZBC_PREFER_NO_ZBC", 1),
++("NVOS32_ATTR_COHERENCY_CACHED", 536870912),
++("NVOS32_ATTR_LOCATION_PCI", 33554432),
++("NVOS32_ATTR_PHYSICALITY_ALLOW_NONCONTIGUOUS", 402653184),
++("NVOS32_ATTR_PHYSICALITY_CONTIGUOUS", 268435456),
++("NVOS32_TYPE_IMAGE", 0),
++("NVOS33_FLAGS_MAPPING_MASK", 98304),
++("NVOS33_FLAGS_MAPPING_REFLECTED", 2),
++("NVOS33_FLAGS_MAPPING_REFLECTED_ENCODED", 65536),
++("NVOS46_FLAGS_CACHE_SNOOP_ENABLE", 16),
++("NVOS46_FLAGS_DMA_OFFSET_FIXED_TRUE", 32768),
++("NVOS46_FLAGS_PAGE_KIND_OVERRIDE_YES", 524288),
++("NVOS46_FLAGS_PAGE_KIND_PHYSICAL", 0),
++("NVOS46_FLAGS_PAGE_SIZE_4KB", 256),
++("NV_CHANNELGPFIFO_NOTIFICATION_STATUS_IN_PROGRESS_bit", 15),
++("NV_CHANNELGPFIFO_NOTIFICATION_TYPE_ERROR", 0),
++("NV_CTXSHARE_ALLOCATION_FLAGS_SUBCONTEXT_SPECIFIED", 2),
++("NV_CTXSHARE_SUBCONTEXT_ASYNC", 1),
++("NV_CTXSHARE_SUBCONTEXT_SYNC", 0),
++("NV_ESC_ALLOC_OS_EVENT", 206),
++("NV_ESC_CARD_INFO", 200),
++("NV_ESC_CHECK_VERSION_STR", 210),
++("NV_ESC_FREE_OS_EVENT", 207),
++("NV_ESC_REGISTER_FD", 201),
++("NV_ESC_RM_ALLOC", 43),
++("NV_ESC_RM_CONTROL", 42),
++("NV_ESC_RM_FREE", 41),
++("NV_ESC_RM_MAP_MEMORY", 78),
++("NV_ESC_RM_MAP_MEMORY_DMA", 87),
++("NV_ESC_RM_UNMAP_MEMORY", 79),
++("NV_ESC_RM_UNMAP_MEMORY_DMA", 88),
++("NV_GEM_OBJECT_DMABUF", 1),
++("NV_GEM_OBJECT_NVKMS", 0),
++("NV_IOCTL_MAGIC", 70),
++("NV_MAX_SUBDEVICES", 8),
++("NV_MMU_PTE_KIND_GENERIC_MEMORY", 6),
++("NV_RM_API_VERSION_CMD_STRICT", 0),
++("NV_RM_API_VERSION_REPLY_RECOGNIZED", 1),
++("NV_RM_API_VERSION_STRING_LENGTH", 64),
++("NV_SEMAPHORE_SURFACE", 218),
++("NV_SEMAPHORE_SURFACE_CTRL_CMD_BIND_CHANNEL", 14286850),
++("NV_SEMAPHORE_SURFACE_CTRL_CMD_BIND_CHANNEL_MAX_INDICES", 8),
++("NV_SEMAPHORE_SURFACE_CTRL_CMD_SET_VALUE", 14286852),
++("NV_SEMAPHORE_SURFACE_CTRL_CMD_UNBIND_CHANNEL", 14286854),
++("NvKmsSurfaceMemoryLayoutBlockLinear", 0),
++("PERF_BOOST_ASYNC_FLAG", 32),
++("SYNC_IOC_FILE_INFO", 3224911364),
++("ioctl_card_info_64", 3523233480),
++("ioctl_check_version", 3225962194),
++("ioctl_register_fd", 3221505737),
++("ioctl_rm_alloc", 3223340587),
++("ioctl_rm_control", 3223340586),
++("ioctl_rm_free", 3222292009),
++("ioctl_rm_map_memory", 3224913486),
++("ioctl_rm_map_memory_dma", 3225437783),
++("ioctl_rm_unmap_memory", 3223340623),
++("ioctl_rm_unmap_memory_dma", 3224389208),
++] };
+ pub(super) static VERSIONS: &[(&str, &Profile)] = &[
+ ("390.116", &P0),
+ ("390.12", &P0),
+@@ -4855,5 +5153,6 @@ pub(super) static VERSIONS: &[(&str, &Profile)] = &[
+ ("615.71.09", &P20),
+ ("615.71.10", &P20),
+ ("615.78.08", &P20),
++("620.73.04", &P21),
+ ];
+ pub(super) static CANONICAL: &Profile = &P20;
+diff --git a/nvidia-prolapse/driver-source/native/tools/compat-provenance.json b/nvidia-prolapse/driver-source/native/tools/compat-provenance.json
+index 36bf8e6ba4523fb304b070cdc5b0304f1fe13f71..3c2942064f361769b6829d2fd2de6a28a1a6a300 100644
+--- a/nvidia-prolapse/driver-source/native/tools/compat-provenance.json
++++ b/nvidia-prolapse/driver-source/native/tools/compat-provenance.json
+@@ -3584,6 +3584,14 @@
+    "path": "build/rm-abi-stability/ranges/probe/615.71.10/probe-m32.tsv",
+    "sha256": "41bf060d5c872506a365c01d4922b83a4fe49d51334f74d0ba53ec982ec9b8d0"
+   },
++  {
++   "path": "build/rm-abi-stability/ranges/probe/620.73.04/probe-m64.tsv",
++   "sha256": "18fe7de21d3adf1789ba53d9807d5c73e1e2d7ca626aae1b7e5a2b5905f31d9d"
++  },
++  {
++   "path": "build/rm-abi-stability/ranges/probe/620.73.04/probe-m32.tsv",
++   "sha256": "2d354a515724e977c7f33e105a49a2b0ae0f57aaa841720b9139f89bd1a0e5f7"
++  },
+   {
+    "path": "build/rm-abi-stability/lifecycle/515.105.01/probe-m64.tsv",
+    "sha256": "fdd0eb5a8d548294d3e53053f992f2a2304022ef7c6c90e70526aa14158a5e72"
+@@ -6284,6 +6292,18 @@
+    "path": "build/rm-abi-stability/lifecycle/615.78.08/provenance.json",
+    "sha256": "104b74d6ec1edb94838d2e6bb92e1c6e08bc5c2b77db76e75ba14e43687956b9"
+   },
++  {
++   "path": "build/rm-abi-stability/lifecycle/620.73.04/probe-m64.tsv",
++   "sha256": "67095c7093f1896032177993fdc2ecb71a17bf65196cf9a68124f35eb4589a27"
++  },
++  {
++   "path": "build/rm-abi-stability/lifecycle/620.73.04/probe-m32.tsv",
++   "sha256": "67095c7093f1896032177993fdc2ecb71a17bf65196cf9a68124f35eb4589a27"
++  },
++  {
++   "path": "build/rm-abi-stability/lifecycle/620.73.04/provenance.json",
++   "sha256": "2d2b1e5cdf47944ca0ac6aea22c310eaa9074f009fc04b8ebbfdd09e266ab6c0"
++  },
+   {
+    "path": "build/rm-abi-stability/static-bar1/515.105.01/probe-m64.tsv",
+    "sha256": "5b292665dd6425fd0d7ddf6413e159f41a40488496288e903a31d816f6dee089"
+@@ -8984,6 +9004,18 @@
+    "path": "build/rm-abi-stability/static-bar1/615.78.08/provenance.json",
+    "sha256": "144e5ee63f118d2979653ec4751b55426aa310c16c770819e4b7b60497d60fb8"
+   },
++  {
++   "path": "build/rm-abi-stability/static-bar1/620.73.04/probe-m64.tsv",
++   "sha256": "2750946770bbb31fbe1b1eb430db9e00722d18b7c6942db652a6f05be7bf4ae2"
++  },
++  {
++   "path": "build/rm-abi-stability/static-bar1/620.73.04/probe-m32.tsv",
++   "sha256": "2750946770bbb31fbe1b1eb430db9e00722d18b7c6942db652a6f05be7bf4ae2"
++  },
++  {
++   "path": "build/rm-abi-stability/static-bar1/620.73.04/provenance.json",
++   "sha256": "fc2a72aab0e822bac716a581ccae3de7e1126a35831bf52271143eff62becea4"
++  },
+   {
+    "path": "build/rm-abi-stability/zcull/515.105.01/probe-m64.tsv",
+    "sha256": "ad455880d7bb5a1ee41b8a8e5458ea2378febc87f668d99a574e67aa796992b8"
+@@ -11684,6 +11716,18 @@
+    "path": "build/rm-abi-stability/zcull/615.78.08/provenance.json",
+    "sha256": "f2d9e286a000ffef2acf107c8a4716224c0d7bdde4f7ba7a7801e449d30a6755"
+   },
++  {
++   "path": "build/rm-abi-stability/zcull/620.73.04/probe-m64.tsv",
++   "sha256": "ad455880d7bb5a1ee41b8a8e5458ea2378febc87f668d99a574e67aa796992b8"
++  },
++  {
++   "path": "build/rm-abi-stability/zcull/620.73.04/probe-m32.tsv",
++   "sha256": "ad455880d7bb5a1ee41b8a8e5458ea2378febc87f668d99a574e67aa796992b8"
++  },
++  {
++   "path": "build/rm-abi-stability/zcull/620.73.04/provenance.json",
++   "sha256": "e46bd3353c8f40241a618067d382fc75c5a2fa31205144db05ea479cebb17e6f"
++  },
+   {
+    "path": "build/rm-abi-stability/video/515.105.01/probe-m64.tsv",
+    "sha256": "e08b233526ef213e75208e6d0a009dba5b6cf8d1b294123be1cb0e66ec6b2b39"
+@@ -14384,6 +14428,18 @@
+    "path": "build/rm-abi-stability/video/615.78.08/provenance.json",
+    "sha256": "d8de4a4a63ee47c1e7a0a1877fc081974c83cbfdea22fcf0fbd469e7b87254de"
+   },
++  {
++   "path": "build/rm-abi-stability/video/620.73.04/probe-m64.tsv",
++   "sha256": "e08b233526ef213e75208e6d0a009dba5b6cf8d1b294123be1cb0e66ec6b2b39"
++  },
++  {
++   "path": "build/rm-abi-stability/video/620.73.04/probe-m32.tsv",
++   "sha256": "e08b233526ef213e75208e6d0a009dba5b6cf8d1b294123be1cb0e66ec6b2b39"
++  },
++  {
++   "path": "build/rm-abi-stability/video/620.73.04/provenance.json",
++   "sha256": "2f41f1921ab315ea3c2ad14fa81038f067847258c44b4b91a1db82c099a7b9e6"
++  },
+   {
+    "path": "build/rm-abi-stability/subcontext/515.105.01/probe-m64.tsv",
+    "sha256": "b60f60474446f9b080cee54cdeefee096cf86fcf01150b7e1ce7100f246edad4"
+@@ -17083,10 +17139,22 @@
+   {
+    "path": "build/rm-abi-stability/subcontext/615.78.08/provenance.json",
+    "sha256": "b2b4d0d6a11dc9149fb6278d5e77f476e21e47e6b9496f153bc53908e269fb42"
++  },
++  {
++   "path": "build/rm-abi-stability/subcontext/620.73.04/probe-m64.tsv",
++   "sha256": "86419f81c2083b49cc0adb110f68c3a32d0c07813b8290fb816e036bd1cb323c"
++  },
++  {
++   "path": "build/rm-abi-stability/subcontext/620.73.04/probe-m32.tsv",
++   "sha256": "86419f81c2083b49cc0adb110f68c3a32d0c07813b8290fb816e036bd1cb323c"
++  },
++  {
++   "path": "build/rm-abi-stability/subcontext/620.73.04/provenance.json",
++   "sha256": "db73f81caf059f41193cdeba407bc5a482d6d694e9a2c59af8085ec4fc314e42"
+   }
+  ],
+- "exact_tags": 335,
+- "profiles": 21,
+- "layouts": 91,
++ "exact_tags": 336,
++ "profiles": 22,
++ "layouts": 93,
+  "authority": "Independent C public-header probes, m32/m64. No closed-core semantics inferred. No pre515 missing struct inferred."
+ }
+-- 
+2.56.1
+

@@ -43,7 +43,11 @@ KDE window.
 | 🔓 | **Root** | KernelSU on the host kernel, with modules (Zygisk Next, LSPosed and friends). |
 | 🛒 | **Google apps** | Use ATV's GAPPS system image; Play Store is certified. |
 
-The maintenance build updates Mesa to **26.2.6**, retains the local graphics/compute queue support, and pairs the
+The current compatibility update adds support for the NVIDIA open kernel module **620.73.04**.
+It retains the existing driver entries and Mesa **26.2.6**. After updating the Waydroid package,
+run `sudo waydroid-nvidia-setup` to gate the installed image against the loaded driver.
+
+The vendor retains the local graphics/compute queue support and pairs the
 current Rust RM encoding-parameter/RGB fixes with its Codec2 service. Codec2 decoding is also Rust: VP9 packets
 with multiple displayed frames deliver every frame, CSD is capped at 2 MiB, and gralloc handles/layouts are validated.
 The Codec2 sandbox permits its logging socket, including cold starts.
@@ -133,7 +137,7 @@ Management → KWin Scripts → "Waydroid card placement".
 </details>
 
 > [!NOTE]
-> A personal project, tested on one machine: RTX 4060 Laptop, NVIDIA open driver 615.78.08, KDE Plasma 6 Wayland,
+> A personal project, tested on one machine: RTX 4060 Laptop, NVIDIA open driver, KDE Plasma 6 Wayland,
 > Arch Linux. Widevine is L3, so streaming apps usually play SD. Issues and PRs are welcome; replies are not guaranteed.
 > Developed together with Claude Opus 5.5 and GPT 6.1 Sol.
 
@@ -169,7 +173,10 @@ Waydroid 里的 LineageOS 24.0（Android 17），显卡、视频引擎、root �
 | 🔓 | **Root** | 宿主内核上的 KernelSU，支持模块（Zygisk Next、LSPosed 等）。 |
 | 🛒 | **Google 应用** | 用 ATV 的 GAPPS system 镜像，Play 商店已认证。 |
 
-本轮维护更新 Mesa 到 **26.2.6**，保留本地图形/计算队列支持，将共享 Rust RM 的编码参数处理和 RGB 通道修复
+本轮新增对 NVIDIA open 内核模块 **620.73.04** 的支持，保留既有驱动条目及 Mesa **26.2.6**。
+更新 Waydroid 包后，运行 `sudo waydroid-nvidia-setup`，让安装器按当前已加载的驱动验证镜像。
+
+vendor 保留本地图形／计算队列支持，将共享 Rust RM 的编码参数处理和 RGB 通道修复
 与匹配的 Codec2 服务一同交付。Codec2 解码也使用 Rust：VP9 单输入含多张显示帧时逐帧输出，CSD 上限 2 MiB，
 使用前校验 gralloc 句柄与平面布局；沙箱允许日志套接字，覆盖冷启动。
 
@@ -252,7 +259,7 @@ sha256sum -c vendor.img.zst.sha256
 </details>
 
 > [!NOTE]
-> 个人项目，只在一台机器上测过：RTX 4060 Laptop、NVIDIA open 驱动 615.78.08、KDE Plasma 6 Wayland、Arch Linux。
+> 个人项目，只在一台机器上测过：RTX 4060 Laptop、NVIDIA open 驱动、KDE Plasma 6 Wayland、Arch Linux。
 > Widevine 是 L3，流媒体应用一般只给标清。欢迎 issue 和 PR，但不保证回复。
 > 本项目由 Claude Opus 5.5 和 GPT 6.1 Sol 共同参与开发。
 

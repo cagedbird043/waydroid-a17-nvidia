@@ -1,0 +1,63 @@
+From 46d0cb9b9da95659c8eba1001808e3e94f647dad Mon Sep 17 00:00:00 2001
+From: cagedbird043 <cagedbird043@gmail.com>
+Date: Mon, 30 Nov 2026 03:34:40 +0800
+Subject: [PATCH] =?utf-8?q?=E7=A8=B3=E5=AE=9A=20Soong=20=E5=90=AF=E5=8A=A8?=
+ =?utf-8?q?=E5=91=BD=E4=BB=A4=E7=9A=84=E7=8E=AF=E5=A2=83=E5=8F=98=E9=87=8F?=
+ =?utf-8?q?=E9=A1=BA=E5=BA=8F?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Ninja 的命令哈希包含环境变量赋值顺序；排序后，同样的资源设置不会因 Go map 遍历顺序触发全量重分析。
+
+Change-Id: Ieeb66afcd383fe447c20cd5843e3e9bc30d70085
+---
+ bootstrap/bootstrap.go | 16 ++++++++++------
+ 1 file changed, 10 insertions(+), 6 deletions(-)
+
+diff --git a/bootstrap/bootstrap.go b/bootstrap/bootstrap.go
+index fda878adea82018d86e0b164c87fb5de15b39a91..0f9ba82a10e6536f5e627c97160c069a92dbace6 100644
+--- a/bootstrap/bootstrap.go
++++ b/bootstrap/bootstrap.go
+@@ -17,8 +17,10 @@ package bootstrap
+ import (
+ 	"encoding/json"
+ 	"fmt"
++	"maps"
+ 	"path/filepath"
+ 	"runtime"
++	"slices"
+ 	"strings"
+ 
+ 	"github.com/google/blueprint"
+@@ -867,11 +869,13 @@ func (s *singleton) GenerateBuildActions(ctx blueprint.SingletonContext) {
+ 			pool = "console"
+ 		}
+ 
+-		envAssignments := ""
+-		for k, v := range i.Env {
+-			// NB: This is rife with quoting issues but we don't care because we trust
+-			// soong_ui to not abuse this facility too much
+-			envAssignments += k + "=" + v + " "
++		// Ninja hashes the command line, including the assignment order.
++		var envAssignments strings.Builder
++		for _, k := range slices.Sorted(maps.Keys(i.Env)) {
++			envAssignments.WriteString(k)
++			envAssignments.WriteByte('=')
++			envAssignments.WriteString(i.Env[k])
++			envAssignments.WriteByte(' ')
+ 		}
+ 
+ 		// Build the main build.ninja
+@@ -883,7 +887,7 @@ func (s *singleton) GenerateBuildActions(ctx blueprint.SingletonContext) {
+ 			OrderOnly: i.OrderOnlyInputs,
+ 			Args: map[string]string{
+ 				"builder": primaryBuilderFile,
+-				"env":     envAssignments,
++				"env":     envAssignments.String(),
+ 				"extra":   strings.Join(flags, " "),
+ 				"pool":    pool,
+ 			},
+-- 
+2.56.1
+
