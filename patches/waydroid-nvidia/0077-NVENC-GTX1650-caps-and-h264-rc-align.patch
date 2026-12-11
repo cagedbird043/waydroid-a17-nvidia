@@ -1,0 +1,117 @@
+From e05da627205d07b0766decb9a71dd7dc2a8c5154 Mon Sep 17 00:00:00 2001
+From: Kuldeep Dilliwar <kuldeepdilliwar@gmail.com>
+Date: Fri, 11 Dec 2026 15:27:57 +0530
+Subject: [PATCH] nvenc: enable GTX 1650 (0xb4b7) Codec2 caps and align H.264
+ rc bounds
+
+Enable H.264 and HEVC Codec2 encoder advertisement for GTX 1650 (TU117, NVENC class 0xb4b7), which encoder.rs already implements via H264_NV66_* and 0xb4b7 HEVC paths while keeping AV1 disabled (not supported on 0xb4b7) and other unverified pre-Ada classes gated.
+
+Also pad refpic_cfg and outputpic_cfg dimensions in setup_h264() to macroblock multiples ((wmb * 16 - 1) x (hmb * 16 - 1)) to match setup_hevc(), fixing ChannelTimeout hangs on GTX 1650 when encoding H.264 widths not divisible by 16 (such as 854x480 or 482x640).
+---
+ .../driver-source/native/src/video/caps.rs    | 59 +++++++++++++++----
+ .../native/src/video/enc/encoder.rs           |  4 ++
+ 2 files changed, 51 insertions(+), 12 deletions(-)
+
+diff --git a/nvidia-prolapse/driver-source/native/src/video/caps.rs b/nvidia-prolapse/driver-source/native/src/video/caps.rs
+index 017e103..3aad62a 100644
+--- a/nvidia-prolapse/driver-source/native/src/video/caps.rs
++++ b/nvidia-prolapse/driver-source/native/src/video/caps.rs
+@@ -58,6 +58,14 @@ const DECODERS: [(u32, &str, &str); 4] = [
+     (CODEC_HEVC, "c2.nvprolapse.hevc.decoder", "video/hevc"),
+     (CODEC_H264, "c2.nvprolapse.avc.decoder", "video/avc"),
+ ];
++fn encoder_supported(nvenc_class: u32, codec: u32) -> bool {
++    match nvenc_class {
++        0xc9b7 => true,
++        // GTX 1650 (Turing TU117, NVENC 6.6): H.264 and HEVC verified on hardware; no AV1.
++        0xb4b7 => codec != CODEC_AV1,
++        _ => false,
++    }
++}
+ const ENCODERS: [(u32, &str, &str, u32, u32, u32, u32); 3] = [
+     (
+         CODEC_H264,
+@@ -125,19 +133,20 @@ impl NvC2Caps {
+         let nvenc_class = if decoders.is_empty() { 0 } else { nvenc()? };
+         let mut encoders = Vec::with_capacity(3);
+         x.push_str("    </Decoders>\n    <Encoders>\n");
+-        if nvenc_class == 0xc9b7 {
+-            for (codec, n, m, min_width, min_height, max_width, max_height) in ENCODERS {
+-                writeln!(x,"        <MediaCodec name=\"{n}\" type=\"{m}\">\n            <Limit name=\"size\" min=\"{min_width}x{min_height}\" max=\"{max_width}x{max_height}\" />\n            <Limit name=\"alignment\" value=\"2x2\" />\n            <Limit name=\"block-size\" value=\"16x16\" />\n            <Limit name=\"bitrate\" range=\"1-200000000\" />\n            <Feature name=\"bitrate-modes\" value=\"VBR,CBR,CQ\" />\n        </MediaCodec>").unwrap();
+-                encoders.push(NvC2EncoderCaps {
+-                    codec,
+-                    name: name(&mut names, n),
+-                    mime: name(&mut names, m),
+-                    min_width,
+-                    min_height,
+-                    max_width,
+-                    max_height,
+-                });
++        for (codec, n, m, min_width, min_height, max_width, max_height) in ENCODERS {
++            if !encoder_supported(nvenc_class, codec) {
++                continue;
+             }
++            writeln!(x,"        <MediaCodec name=\"{n}\" type=\"{m}\">\n            <Limit name=\"size\" min=\"{min_width}x{min_height}\" max=\"{max_width}x{max_height}\" />\n            <Limit name=\"alignment\" value=\"2x2\" />\n            <Limit name=\"block-size\" value=\"16x16\" />\n            <Limit name=\"bitrate\" range=\"1-200000000\" />\n            <Feature name=\"bitrate-modes\" value=\"VBR,CBR,CQ\" />\n        </MediaCodec>").unwrap();
++            encoders.push(NvC2EncoderCaps {
++                codec,
++                name: name(&mut names, n),
++                mime: name(&mut names, m),
++                min_width,
++                min_height,
++                max_width,
++                max_height,
++            });
+         }
+         x.push_str("    </Encoders>\n</MediaCodecs>\n");
+         Ok(Self {
+@@ -259,6 +268,32 @@ mod tests {
+         assert_eq!(other.view().encoder_count, 0);
+         assert!(other.view().encoders.is_null());
+         assert!(!other.xml.to_str().unwrap().contains("encoder"));
++
++        let g16 = NvC2Caps::query(caps, || Ok(0xb4b7)).unwrap();
++        let g16_xml = g16.xml.to_str().unwrap();
++        assert_eq!(
++            (
++                g16.view().decoder_count,
++                g16.view().encoder_count,
++                g16.view().nvenc_class
++            ),
++            (3, 2, 0xb4b7)
++        );
++        assert!(g16_xml.contains("c2.nvprolapse.avc.encoder"));
++        assert!(g16_xml.contains("c2.nvprolapse.hevc.encoder"));
++        assert!(!g16_xml.contains("av1.encoder"));
++
++        let g16_no_dec =
++            NvC2Caps::query(|_| Ok(NvVideoCaps::default()), || unreachable!("NVENC must not be queried"))
++                .unwrap();
++        assert_eq!(
++            (
++                g16_no_dec.view().decoder_count,
++                g16_no_dec.view().encoder_count,
++                g16_no_dec.view().nvenc_class
++            ),
++            (0, 0, 0)
++        );
+         assert_eq!(v.decoders, c.view().decoders);
+         assert_eq!(c.xml().data, c.xml().data);
+     }
+diff --git a/nvidia-prolapse/driver-source/native/src/video/enc/encoder.rs b/nvidia-prolapse/driver-source/native/src/video/enc/encoder.rs
+index 5d4f152..34786e9 100644
+--- a/nvidia-prolapse/driver-source/native/src/video/enc/encoder.rs
++++ b/nvidia-prolapse/driver-source/native/src/video/enc/encoder.rs
+@@ -1018,6 +1018,10 @@ impl Encoder {
+         let mut rc = ic;
+         rc.sfc_pitch = self.r_pitch as u16;
+         rc.sfc_pitch_chroma = self.r_pitch as u16;
++        // Pad reference/output frame dimensions to full 16x16 macroblocks so non-MB-aligned
++        // visible widths (e.g. 854x480) do not hang NVENC on 0xb4b7; matches setup_hevc.
++        rc.frame_width_minus1 = (self.wmb * 16 - 1) as u16;
++        rc.frame_height_minus1 = (self.hmb * 16 - 1) as u16;
+         if c.chroma444 {
+             ic.sfc_pitch_chroma = (2 * self.pitch) as u16;
+             rc.sfc_pitch_chroma = (2 * self.r_pitch) as u16;
+-- 
+2.56.0
+
