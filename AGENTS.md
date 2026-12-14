@@ -39,7 +39,7 @@ skill 在 `.agents/skills/`，`.claude/skills` 和 `.codex/skills` 是指向它�
   nvrm（`~/Projects/waydroid-a17/nvidia/nvrm`）。工作区的 `src/` 各仓库、`nvidia/waydroid-nvidia`、`nvidia/product`
   只在本地提交，不推送。推送、tag、Release 只在用户要求时做。
 - 不碰 NVIDIA 驱动和内核包、引导配置（包括 `lsm=`）、`@` 子卷；不重启、不注销。重启 Waydroid 会话可以。
-- sudo 用临时 askpass（`/tmp/wd-askpass`，0700），用完删除。密码不进任何仓库、脚本或文档。
+- sudo 按本次授权选择认证方式。远程维护可用匿名管道向 `sudo -S -p ''` 提供本次专用凭据，不要求免密 sudo，不弹图形认证框。密码不写入计划、脚本、日志、命令行、环境变量或仓库；用完即清理。
 - 改了服务、Rust 库或 product 层就要走完整两遍构建，发版前必须过 `waydroid-nvidia-setup` 门禁。
 - README 只写用户关心的东西；开发流程写进对应 skill，不在 README、TODO 里重复。
 - 公开截图前检查画面内容，不放政治敏感、账号、通知等内容。
