@@ -33,6 +33,7 @@ PRODUCT_PACKAGES += \
 # over /odm/etc/media_codecs_c2.xml. The service refuses to start while the file and the live caps differ, so a
 # missing bind fails loudly instead of silently dropping hardware decode.
 PRODUCT_COPY_FILES += \
+    vendor/nvidia-prolapse/nvrm.map:$(TARGET_COPY_OUT_VENDOR)/etc/nvrm.map \
     vendor/nvidia-prolapse/prebuilts/media/odm/etc/seccomp_policy/android.hardware.media.c2@1.2-nvprolapse.policy:$(TARGET_COPY_OUT_ODM)/etc/seccomp_policy/android.hardware.media.c2@1.2-nvprolapse.policy \
     vendor/nvidia-prolapse/media_codecs_c2.placeholder.xml:$(TARGET_COPY_OUT_ODM)/etc/media_codecs_c2.xml
 

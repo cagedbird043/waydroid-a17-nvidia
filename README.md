@@ -43,9 +43,9 @@ KDE window.
 | 🔓 | **Root** | KernelSU on the host kernel, with modules (Zygisk Next, LSPosed and friends). |
 | 🛒 | **Google apps** | Use ATV's GAPPS system image; Play Store is certified. |
 
-The current compatibility update adds support for the NVIDIA open kernel module **620.73.04**.
-It retains the existing driver entries and Mesa **26.2.6**. After updating the Waydroid package,
-run `sudo waydroid-nvidia-setup` to gate the installed image against the loaded driver.
+The `nvrm-abi-data` package adds exact NVIDIA releases including **620.85.02** to the existing Mesa **26.2.6** stack.
+After updating the driver or compatibility data, run `sudo waydroid-nvidia-setup` against the loaded module.
+Releases with verified identical layouts can use new data without rebuilding the vendor image.
 
 The vendor retains the local graphics/compute queue support and pairs the
 current Rust RM encoding-parameter/RGB fixes with its Codec2 service. Codec2 decoding is also Rust: VP9 packets
@@ -173,8 +173,9 @@ Waydroid 里的 LineageOS 24.0（Android 17），显卡、视频引擎、root �
 | 🔓 | **Root** | 宿主内核上的 KernelSU，支持模块（Zygisk Next、LSPosed 等）。 |
 | 🛒 | **Google 应用** | 用 ATV 的 GAPPS system 镜像，Play 商店已认证。 |
 
-本轮新增对 NVIDIA open 内核模块 **620.73.04** 的支持，保留既有驱动条目及 Mesa **26.2.6**。
-更新 Waydroid 包后，运行 `sudo waydroid-nvidia-setup`，让安装器按当前已加载的驱动验证镜像。
+`nvrm-abi-data` 为现有 Mesa **26.2.6** 栈增加包括 **620.85.02** 在内的精确版本支持。
+更新驱动或兼容数据后，运行 `sudo waydroid-nvidia-setup` 按已加载的模块重新验收。
+经测量确认布局相同的新版本可以只更新数据，无需重新构建 vendor 镜像。
 
 vendor 保留本地图形／计算队列支持，将共享 Rust RM 的编码参数处理和 RGB 通道修复
 与匹配的 Codec2 服务一同交付。Codec2 解码也使用 Rust：VP9 单输入含多张显示帧时逐帧输出，CSD 上限 2 MiB，

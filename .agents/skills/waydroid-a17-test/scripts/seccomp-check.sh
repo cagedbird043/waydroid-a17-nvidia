@@ -36,7 +36,8 @@ stop_service() {
     wait_guest "[ \"\$(getprop init.svc.$S)\" = stopped ]"
 }
 detach() {
-    "$G" "p=\$(getprop init.svc_debug_pid.$S); if [ -r /proc/\$p/status ]; then t=\$(awk '/TracerPid/ {print \$2}' /proc/\$p/status); [ \"\$t\" = 0 ] || kill -INT \"\$t\"; fi" || return 1
+    # The background pipeline can pass an ignored SIGINT through sudo and lxc-attach.
+    "$G" "p=\$(getprop init.svc_debug_pid.$S); if [ -r /proc/\$p/status ]; then t=\$(awk '/TracerPid/ {print \$2}' /proc/\$p/status); [ \"\$t\" = 0 ] || kill -TERM \"\$t\"; fi" || return 1
     if [[ -n $tracer_job ]]; then wait "$tracer_job"; tracer_job=; fi
     return 0
 }
@@ -104,7 +105,7 @@ wait_guest "p=\$(getprop init.svc_debug_pid.$S); [ -n \"\$p\" ] && grep -q '^Sta
 attach() {
     local window=$1
     target_pid=$("$G" "getprop init.svc_debug_pid.$S") || return 1
-    "$G" "p=\$(getprop init.svc_debug_pid.$S); exec timeout -s INT -k 5 180 strace -f -qq -I 1 -s 4096 -o '$D/$window.strace' -p \"\$p\"" >"$OUT/$window-tracer.log" 2>&1 &
+    "$G" "p=\$(getprop init.svc_debug_pid.$S); exec timeout -s TERM -k 5 180 strace -f -qq -I 1 -s 4096 -o '$D/$window.strace' -p \"\$p\"" >"$OUT/$window-tracer.log" 2>&1 &
     tracer_job=$!
     wait_guest "p=\$(getprop init.svc_debug_pid.$S); t=\$(awk '/TracerPid/ {print \$2}' /proc/\$p/status); [ -n \"\$t\" ] && [ \"\$t\" != 0 ]"
 }

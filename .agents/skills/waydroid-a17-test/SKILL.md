@@ -15,9 +15,9 @@ $T/session-restart.sh                 # 后台启动并等到 ready；前台 `wa
 $T/guest.sh 'logcat -d -s nvc2 nvc2-enc | tail'   # root shell 进容器
 ```
 
-图形认证从具备 `WAYLAND_DISPLAY`、`DISPLAY`、`DBUS_SESSION_BUS_ADDRESS` 的主终端发起，
-例如 `SUDO_ASKPASS=/usr/bin/ksshaskpass "$T/guest.sh" 'id'`。Python Eval 子进程未必继承这些变量；
-认证失败先查显示环境，不从聊天或历史读取密码，也不因此改写已支持 `-A` 的 helper。
+远程维护按项目 `AGENTS.md` 的 sudo 规则认证。嵌套调用 sudo 的脚本可在同一临时终端完成认证后运行，
+先用 `sudo -n true` 确认票据有效，结束时用 `sudo -k` 失效。凭据不可用时停止提权，不从历史中找回密码。
+只有用户明确允许图形认证时才使用 `SUDO_ASKPASS=/usr/bin/ksshaskpass`。
 
 本机 `lxc-attach` 直接接收日志文件作为 stdout 时，曾将该文件属主改为 root。用普通用户管道落盘，
 或采集完成后仅恢复本次日志的用户属主；保持私有日志权限 `0600`，不要用放宽权限来解决读取失败。

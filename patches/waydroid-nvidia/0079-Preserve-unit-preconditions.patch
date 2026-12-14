@@ -1,0 +1,43 @@
+From 92109893674fb2c315c5c89050b70c0560255aed Mon Sep 17 00:00:00 2001
+From: cagedbird043 <cagedbird043@gmail.com>
+Date: Mon, 14 Dec 2026 11:36:08 +0800
+Subject: [PATCH 79/80] =?utf-8?q?=E4=BF=9D=E7=95=99=E5=AE=B9=E5=99=A8?=
+ =?utf-8?q?=E5=9F=BA=E7=A1=80=E6=9C=8D=E5=8A=A1=E7=9A=84=E5=90=AF=E5=8A=A8?=
+ =?utf-8?q?=E5=89=8D=E5=8A=A8=E4=BD=9C?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+---
+ dev/source-native         | 2 +-
+ dev/test_source_native.py | 1 +
+ 2 files changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/dev/source-native b/dev/source-native
+index 0c57a0e..d535b44 100755
+--- a/dev/source-native
++++ b/dev/source-native
+@@ -227,7 +227,7 @@ def render_override(root):
+             f'Wants={RENDER_UNIT}\n'
+             f'After={RENDER_UNIT}\n'
+             '\n'
+-            '[Service]\nExecStartPre=\n'
++            '[Service]\n'
+             f'ExecStartPre={PYTHON} {REPO}/dev/driver-mode verify-active\n')
+     if PACKAGED:      # the unit's own ExecStart runs the packaged (patched) system Waydroid
+         return text
+diff --git a/dev/test_source_native.py b/dev/test_source_native.py
+index b70aa54..1bd5c87 100644
+--- a/dev/test_source_native.py
++++ b/dev/test_source_native.py
+@@ -113,6 +113,7 @@ class HookRenderTest(unittest.TestCase):
+         # one drop-in for every driver mode: verify-active checks whatever waydroid.cfg selects
+         text = sn.render_override(Path('/var/lib/waydroid/x'))
+         self.assertIn('dev/driver-mode verify-active\n', text)
++        self.assertNotIn('ExecStartPre=', text.splitlines())
+         self.assertNotIn('/var/lib/waydroid/x', text)
+         self.assertIn('build/waydroid/waydroid.py container start\n', text)
+ 
+-- 
+2.56.1
+
