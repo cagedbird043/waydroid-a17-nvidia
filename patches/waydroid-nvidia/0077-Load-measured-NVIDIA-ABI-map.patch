@@ -1,0 +1,341 @@
+From cca1850b40075fe6e3cb4080f2f7193bece485d2 Mon Sep 17 00:00:00 2001
+From: cagedbird043 <cagedbird043@gmail.com>
+Date: Mon, 14 Dec 2026 11:30:47 +0800
+Subject: [PATCH 77/80] =?utf-8?q?=E6=8C=89=E5=8F=8C=20ABI=20=E5=AE=9E?=
+ =?utf-8?q?=E6=B5=8B=E6=8C=87=E7=BA=B9=E5=8A=A0=E8=BD=BD=E7=8B=AC=E7=AB=8B?=
+ =?utf-8?q?=E7=9A=84=20NVIDIA=20=E7=B2=BE=E7=A1=AE=E7=89=88=E6=9C=AC?=
+ =?utf-8?q?=E6=98=A0=E5=B0=84?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .../driver-source/native/Cargo.lock           |  84 ++++++++++
+ .../driver-source/native/Cargo.toml           |   1 +
+ .../driver-source/native/src/compat.rs        |   3 +
+ .../native/src/compat_external.rs             | 154 ++++++++++++++++++
+ .../driver-source/native/src/rm.rs            |   2 +-
+ .../driver-source/native/tools/abi.map        |   6 +
+ 6 files changed, 249 insertions(+), 1 deletion(-)
+ create mode 100644 nvidia-prolapse/driver-source/native/src/compat_external.rs
+ create mode 100644 nvidia-prolapse/driver-source/native/tools/abi.map
+
+diff --git a/nvidia-prolapse/driver-source/native/Cargo.lock b/nvidia-prolapse/driver-source/native/Cargo.lock
+index 2418f9c..10ad95e 100644
+--- a/nvidia-prolapse/driver-source/native/Cargo.lock
++++ b/nvidia-prolapse/driver-source/native/Cargo.lock
+@@ -8,9 +8,93 @@ version = "0.38.0+1.3.281"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "0bb44936d800fea8f016d7f2311c6a4f97aebd5dc86f09906139ec848cf3a46f"
+ 
++[[package]]
++name = "block-buffer"
++version = "0.10.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71"
++dependencies = [
++ "generic-array",
++]
++
++[[package]]
++name = "cfg-if"
++version = "1.0.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
++
++[[package]]
++name = "cpufeatures"
++version = "0.2.17"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280"
++dependencies = [
++ "libc",
++]
++
++[[package]]
++name = "crypto-common"
++version = "0.1.7"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
++dependencies = [
++ "generic-array",
++ "typenum",
++]
++
++[[package]]
++name = "digest"
++version = "0.10.7"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
++dependencies = [
++ "block-buffer",
++ "crypto-common",
++]
++
++[[package]]
++name = "generic-array"
++version = "0.14.7"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a"
++dependencies = [
++ "typenum",
++ "version_check",
++]
++
++[[package]]
++name = "libc"
++version = "0.2.191"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
++
+ [[package]]
+ name = "nv-bionic-native"
+ version = "0.1.0"
+ dependencies = [
+  "ash",
++ "sha2",
+ ]
++
++[[package]]
++name = "sha2"
++version = "0.10.9"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
++dependencies = [
++ "cfg-if",
++ "cpufeatures",
++ "digest",
++]
++
++[[package]]
++name = "typenum"
++version = "1.20.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
++
++[[package]]
++name = "version_check"
++version = "0.9.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+diff --git a/nvidia-prolapse/driver-source/native/Cargo.toml b/nvidia-prolapse/driver-source/native/Cargo.toml
+index 6c48636..6b19c66 100644
+--- a/nvidia-prolapse/driver-source/native/Cargo.toml
++++ b/nvidia-prolapse/driver-source/native/Cargo.toml
+@@ -51,6 +51,7 @@ debug = 1
+ 
+ [dependencies]
+ ash = { version = "=0.38.0", default-features = false, features = ["std", "debug"] }
++sha2 = { version = "0.10.9", default-features = false }
+ 
+ [features]
+ default = ["prototype-vulkan"]
+diff --git a/nvidia-prolapse/driver-source/native/src/compat.rs b/nvidia-prolapse/driver-source/native/src/compat.rs
+index 3a5cfd3..96f8cb8 100644
+--- a/nvidia-prolapse/driver-source/native/src/compat.rs
++++ b/nvidia-prolapse/driver-source/native/src/compat.rs
+@@ -45,6 +45,8 @@ impl Profile {
+ #[rustfmt::skip]
+ #[path = "compat_data.rs"]
+ mod data;
++#[path = "compat_external.rs"]
++pub(crate) mod external;
+ 
+ #[derive(Clone, Copy, Debug)]
+ pub struct Compat {
+@@ -57,6 +59,7 @@ impl Compat {
+             .ok_or_else(|| Error::Contract(format!("NVIDIA {version}: no exact public ABI profile; generate and verify that release before use")))?;
+         Ok(Self { version, profile })
+     }
++    /// Measured release that defines this layout. Client::version is the loaded driver.
+     pub fn version(&self) -> &'static str {
+         self.version
+     }
+diff --git a/nvidia-prolapse/driver-source/native/src/compat_external.rs b/nvidia-prolapse/driver-source/native/src/compat_external.rs
+new file mode 100644
+index 0000000..28093d6
+--- /dev/null
++++ b/nvidia-prolapse/driver-source/native/src/compat_external.rs
+@@ -0,0 +1,154 @@
++//! A package-owned map can name measured releases, never supply wire offsets.
++//! Both Android ABIs and the host hash the same width-independent C probe rows.
++use super::{data, Compat, Error, Profile, Result};
++use sha2::{Digest, Sha256};
++use std::{fmt::Write, fs::File, io::Read};
++
++const LIMIT: u64 = 65536;
++const HOST: &str = "/usr/share/nvrm/abi.map";
++
++fn fingerprint(profile: &Profile) -> String {
++    let mut hash = Sha256::new();
++    let mut row = String::new();
++    for &(name, layout) in profile.layouts {
++        row.clear();
++        let _ = writeln!(row, "S {name}\t{}", layout.size);
++        for field in layout.fields {
++            let _ = writeln!(row, "O {name}.{}\t{}", field.name, field.offset);
++            let _ = writeln!(row, "W {name}.{}\t{}", field.name, field.len);
++        }
++        hash.update(row.as_bytes());
++    }
++    for &(name, value) in profile.constants {
++        row.clear();
++        let _ = writeln!(row, "C {name}\t{value}");
++        hash.update(row.as_bytes());
++    }
++    format!("{:x}", hash.finalize())
++}
++
++fn parse(text: &str) -> std::result::Result<Vec<(&str, Compat)>, &'static str> {
++    let (header, rows) = text.split_once('\n').ok_or("missing header")?;
++    let digest = header.strip_prefix("NVRM-MAP-1 ").ok_or("unknown format")?;
++    if rows.is_empty() || !rows.ends_with('\n') || digest != format!("{:x}", Sha256::digest(rows)) {
++        return Err("incomplete map or SHA-256 mismatch");
++    }
++    let mut entries = Vec::new();
++    let mut verified = None;
++    for row in rows.lines() {
++        let mut words = row.split(' ');
++        let (Some(version), Some(source), Some(base), Some(expected), None) = (
++            words.next(),
++            words.next(),
++            words.next(),
++            words.next(),
++            words.next(),
++        ) else {
++            return Err("invalid record");
++        };
++        if version.len() >= 64
++            || version.split('.').count() != 3
++            || !version
++                .split('.')
++                .all(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
++            || source.len() != 40
++            || !source.bytes().all(|c| c.is_ascii_hexdigit())
++        {
++            return Err("invalid release or source commit");
++        }
++        if entries.last().is_some_and(|&(v, _)| v >= version)
++            || data::VERSIONS.iter().any(|&(v, _)| v == version)
++        {
++            return Err("unsorted, duplicate or built-in release");
++        }
++        let compiled = Compat::for_version(base).map_err(|_| "unknown compiled release")?;
++        if verified != Some((base, expected)) {
++            if fingerprint(compiled.profile) != expected {
++                return Err("compiled layout differs from measured ABI");
++            }
++            verified = Some((base, expected));
++        }
++        entries.push((version, compiled));
++    }
++    Ok(entries)
++}
++
++fn load() -> Result<String> {
++    // The release gate runs bionic binaries on the host, outside the guest root.
++    let path = if cfg!(target_os = "android") && std::path::Path::new("/vendor").exists() {
++        "/vendor/etc/nvrm.map"
++    } else {
++        HOST
++    };
++    let mut text = String::new();
++    File::open(path)
++        .and_then(|f| f.take(LIMIT + 1).read_to_string(&mut text))
++        .map_err(|e| Error::Io("read exact NVIDIA ABI map (install nvrm-abi-data)", e))?;
++    if text.len() as u64 > LIMIT {
++        return Err(Error::Contract("oversized NVIDIA ABI map".into()));
++    }
++    Ok(text)
++}
++
++/// Client owns the actual module version; Compat identifies the compiled wire contract.
++pub(crate) fn runtime(version: &str) -> Result<Compat> {
++    if let Ok(builtin) = Compat::for_version(version) {
++        return Ok(builtin);
++    }
++    let text = load()?;
++    parse(&text)
++        .map_err(|why| Error::Contract(format!("NVIDIA ABI map: {why}")))?
++        .into_iter()
++        .find(|&(v, _)| v == version)
++        .map(|(_, compiled)| compiled)
++        .ok_or_else(|| {
++            Error::Contract(format!(
++                "NVIDIA {version}: no exact measured ABI; update nvrm-abi-data"
++            ))
++        })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    const MAP: &str = include_str!("../tools/abi.map");
++
++    fn seal(rows: &str) -> String {
++        format!("NVRM-MAP-1 {:x}\n{rows}", Sha256::digest(rows))
++    }
++
++    #[test]
++    fn measured_releases_use_the_compiled_r620_layout() {
++        let entries = parse(MAP).unwrap();
++        let base = Compat::for_version("620.73.04").unwrap();
++        for v in [
++            "620.70.06",
++            "620.70.10",
++            "620.85.02",
++            "621.73.03",
++            "621.73.04",
++        ] {
++            let &(_, profile) = entries.iter().find(|&&(name, _)| name == v).unwrap();
++            assert!(std::ptr::eq(profile.profile, base.profile));
++        }
++        assert!(!entries.iter().any(|&(v, _)| v == "620.85.03"));
++    }
++
++    #[test]
++    fn rejects_damaged_or_conflicting_evidence() {
++        let rows = MAP.split_once('\n').unwrap().1;
++        for bad in [
++            MAP.replace("MAP-1", "MAP-2"),
++            MAP.trim_end().to_owned(),
++            MAP.replace("620.85.02", "620.85.03"),
++            seal(""),
++            seal(&rows.repeat(2)),
++            seal(&rows.replace("620.85.02", "620.73.04")),
++            seal(&rows.replace("620.73.04", "615.78.08")),
++            seal(&rows.replace("620.73.04", "620.73.05")),
++            seal(&rows.replace("620.85.02", "620.*")),
++        ] {
++            assert!(parse(&bad).is_err());
++        }
++    }
++}
+diff --git a/nvidia-prolapse/driver-source/native/src/rm.rs b/nvidia-prolapse/driver-source/native/src/rm.rs
+index d9d9101..0980fe6 100644
+--- a/nvidia-prolapse/driver-source/native/src/rm.rs
++++ b/nvidia-prolapse/driver-source/native/src/rm.rs
+@@ -126,7 +126,7 @@ impl Client {
+         let cpu_page_size =
+             platform::validate_runtime().map_err(|e| Error::Io("validate CPU mapping ABI", e))?;
+         let version = runtime_version()?;
+-        let compat = Compat::for_version(&version)?;
++        let compat = crate::compat::external::runtime(&version)?;
+         compat.require_client_abi()?;
+         if version.len() >= 64 {
+             return Err(Error::Contract("driver version exceeds RM buffer".into()));
+diff --git a/nvidia-prolapse/driver-source/native/tools/abi.map b/nvidia-prolapse/driver-source/native/tools/abi.map
+new file mode 100644
+index 0000000..e7ba889
+--- /dev/null
++++ b/nvidia-prolapse/driver-source/native/tools/abi.map
+@@ -0,0 +1,6 @@
++NVRM-MAP-1 1fd0d5e58d943680e9630c0f4db4096170fdcd28b881594cd354844eb2ea1d90
++620.70.06 e6a2e01579fbbd1ca2ed43fef2ee2589e9bd8bd9 620.73.04 efa2cff0c636da352ba66503dcc3ef3a940007f3736056599d5bfddf273ebaac
++620.70.10 794d19b17afe4a1fedd59e5ef358ffb2dec826bf 620.73.04 efa2cff0c636da352ba66503dcc3ef3a940007f3736056599d5bfddf273ebaac
++620.85.02 f6913565e860631c94879f463d0f3e0a7e7da9e2 620.73.04 efa2cff0c636da352ba66503dcc3ef3a940007f3736056599d5bfddf273ebaac
++621.73.03 3d1bfa1e61d19023f379f1c94472bab1eb9ede89 620.73.04 efa2cff0c636da352ba66503dcc3ef3a940007f3736056599d5bfddf273ebaac
++621.73.04 15904f53613c26229d315785eaf2729dec6fe6bf 620.73.04 efa2cff0c636da352ba66503dcc3ef3a940007f3736056599d5bfddf273ebaac
+-- 
+2.56.1
+
