@@ -1,0 +1,28 @@
+name: Waydroid bug report
+description: Report an installation, startup, graphics or media problem.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For questions or ideas, open a blank issue. Reports are public.
+        Remove credentials, personal details and identifiers. Report suspected vulnerabilities privately, not here.
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Give the vendor release or package version, install method, system image, host distro, kernel, GPU and exact NVIDIA driver version. Mention custom overlays if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps, expected result and actual result
+      description: Which command or app triggered the problem? Include the app version and compositor for window issues, or codec and resolution for media issues. Mention the last working version if known.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Short redacted excerpt (optional)
+      description: Paste only the first setup error or a few relevant Waydroid or logcat lines. Check screenshots for accounts and notifications.
+      render: text
