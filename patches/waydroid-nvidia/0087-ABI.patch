@@ -1,0 +1,577 @@
+From f02330de16d7551cf73628da8d2217ef0bea12fb Mon Sep 17 00:00:00 2001
+From: cagedbird043 <cagedbird043@gmail.com>
+Date: Thu, 24 Dec 2026 12:55:29 +0800
+Subject: [PATCH 87/88] =?utf-8?q?=E8=A1=A5=E9=BD=90=E4=B8=89=E4=B8=AA?=
+ =?utf-8?q?=E9=A9=B1=E5=8A=A8=E7=89=88=E6=9C=AC=E7=9A=84=E5=8F=8C=E6=9E=B6?=
+ =?utf-8?q?=E6=9E=84=E6=98=A0=E5=B0=84=E5=B9=B6=E6=8A=A5=E5=91=8A=E5=AE=9E?=
+ =?utf-8?q?=E9=99=85=20ABI=20=E6=9D=A5=E6=BA=90=E4=B8=8E=E5=BC=95=E6=93=8E?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .../native/src/bin/nv-native-invariants.rs    | 106 +++++++++++-------
+ .../native/src/compat_external.rs             |  82 ++++++++++----
+ .../driver-source/native/src/diagnostics.rs   |  71 +++++++++---
+ .../driver-source/native/src/main.rs          |  87 ++++++++++----
+ .../driver-source/native/tools/abi.map        |   5 +-
+ 5 files changed, 249 insertions(+), 102 deletions(-)
+
+diff --git a/nvidia-prolapse/driver-source/native/src/bin/nv-native-invariants.rs b/nvidia-prolapse/driver-source/native/src/bin/nv-native-invariants.rs
+index 09bdd1c..3fb406d 100644
+--- a/nvidia-prolapse/driver-source/native/src/bin/nv-native-invariants.rs
++++ b/nvidia-prolapse/driver-source/native/src/bin/nv-native-invariants.rs
+@@ -1,7 +1,8 @@
+ //! vast.ai hardware-invariant probe (feature `diagnostics`).
+-//! Emits exactly one JSON object on stdout; exit 0 = pass, 1 = fail.
+-//!   versions        every exact release compiled in, with static predicates
++//! Emits one JSON value on stdout; exit 0 = pass, 1 = fail.
++//!   versions        compiled releases and validated external mappings
+ //!   version VER     static facts for VER, or the exact refusal
++//! Both static commands accept --map FILE to validate an offline map.
+ //!   caps            running driver: class list, SM ISA, capability selection,
+ //!                   semaphore-surface layout/caps, BAR1 (card info fb_size)
+ use nv_bionic_native::{capabilities, diagnostics, rm};
+@@ -30,8 +31,14 @@ fn res(r: &Result<(), String>) -> String {
+ }
+ fn facts_json(f: &diagnostics::VersionFacts) -> String {
+     format!(
+-        "{{\"version\":{},\"client_abi\":{},\"semsurf_fences\":{},\"semsurf_bind\":{},\"kind_override\":{},\"external_memory\":{},\"identify_object\":{}}}",
+-        esc(f.version),
++        "{{\"version\":{},\"abi_reference\":{},\"abi_source\":\"{}\",\"client_abi\":{},\"semsurf_fences\":{},\"semsurf_bind\":{},\"kind_override\":{},\"external_memory\":{},\"identify_object\":{}}}",
++        esc(&f.version),
++        esc(f.abi_reference),
++        if f.version == f.abi_reference {
++            "builtin"
++        } else {
++            "external"
++        },
+         res(&f.client_abi),
+         res(&f.semsurf_fences),
+         f.semsurf_bind,
+@@ -53,38 +60,40 @@ fn caps() -> (bool, String) {
+         esc(libc),
+         esc(arch)
+     );
+-    let version = match rm::runtime_version() {
+-        Ok(v) => v,
+-        Err(e) => {
+-            return (
+-                false,
+-                format!(
+-                    "{{{head},\"verdict\":\"fail\",\"stage\":\"read_version\",\"error\":{}}}",
+-                    esc(&e.to_string())
+-                ),
+-            );
+-        }
+-    };
+-    let statics = match diagnostics::version_facts(&version) {
+-        Ok(f) => facts_json(&f),
+-        Err(e) => format!("{{\"refused\":{}}}", esc(&e)),
+-    };
+-    let head = format!(
+-        "{head},\"running_version\":{},\"static\":{statics}",
+-        esc(&version)
+-    );
+     let client = match rm::Client::open() {
+         Ok(c) => c,
+         Err(e) => {
++            let version = match rm::runtime_version() {
++                Ok(v) => v,
++                Err(e) => {
++                    return (
++                        false,
++                        format!(
++                            "{{{head},\"verdict\":\"fail\",\"stage\":\"read_version\",\"error\":{}}}",
++                            esc(&e.to_string())
++                        ),
++                    );
++                }
++            };
++            let statics = match diagnostics::version_facts(&version, None) {
++                Ok(f) => facts_json(&f),
++                Err(e) => format!("{{\"refused\":{}}}", esc(&e.to_string())),
++            };
+             return (
+                 false,
+                 format!(
+-                    "{{{head},\"verdict\":\"fail\",\"stage\":\"client_open\",\"error\":{}}}",
++                    "{{{head},\"running_version\":{},\"static\":{statics},\"verdict\":\"fail\",\"stage\":\"client_open\",\"error\":{}}}",
++                    esc(&version),
+                     esc(&e.to_string())
+                 ),
+             );
+         }
+     };
++    let head = format!(
++        "{head},\"running_version\":{},\"static\":{}",
++        esc(&client.version),
++        facts_json(&diagnostics::client_facts(&client))
++    );
+     let cards = match client.cards() {
+         Ok(c) => c,
+         Err(e) => {
+@@ -145,6 +154,15 @@ fn caps() -> (bool, String) {
+                 fields.push(format!("\"error\":{}", esc(&format!("device: {e}"))));
+             }
+             Ok(device) => {
++                match device.video_engines() {
++                    Ok(v) => {
++                        fields.push(format!("\"nvdec\":{:?},\"nvenc\":{:?}", v.nvdec, v.nvenc))
++                    }
++                    Err(e) => {
++                        ok = false;
++                        fields.push(format!("\"video_engines_error\":{}", esc(&e.to_string())));
++                    }
++                }
+                 let sm = device.sm_version();
+                 let classes = device.classes();
+                 match &sm {
+@@ -242,29 +260,33 @@ fn caps() -> (bool, String) {
+ 
+ fn main() {
+     let args: Vec<String> = std::env::args().skip(1).collect();
+-    let (ok, text) = match args
+-        .iter()
+-        .map(String::as_str)
+-        .collect::<Vec<_>>()
+-        .as_slice()
+-    {
+-        ["versions"] => {
+-            let all: Vec<String> = diagnostics::recognized_versions()
+-                .iter()
+-                .map(facts_json)
+-                .collect();
+-            (true, format!("[{}]", all.join(",\n")))
+-        }
+-        ["version", v] => match diagnostics::version_facts(v) {
++    let args: Vec<_> = args.iter().map(String::as_str).collect();
++    let (command, map) = match args.as_slice() {
++        [cmd @ .., "--map", path] => (cmd, Some(std::path::Path::new(path))),
++        cmd => (cmd, None),
++    };
++    let (ok, text) = match command {
++        ["versions"] => match diagnostics::recognized_versions(map) {
++            Ok(versions) => {
++                let all: Vec<_> = versions.iter().map(facts_json).collect();
++                (true, format!("[{}]", all.join(",\n")))
++            }
++            Err(e) => (false, format!("{{\"refused\":{}}}", esc(&e.to_string()))),
++        },
++        ["version", v] => match diagnostics::version_facts(v, map) {
+             Ok(f) => (true, facts_json(&f)),
+             Err(e) => (
+                 false,
+-                format!("{{\"version\":{},\"refused\":{}}}", esc(v), esc(&e)),
++                format!(
++                    "{{\"version\":{},\"refused\":{}}}",
++                    esc(v),
++                    esc(&e.to_string())
++                ),
+             ),
+         },
+-        ["caps"] => caps(),
++        ["caps"] if map.is_none() => caps(),
+         _ => {
+-            eprintln!("usage: nv-native-invariants versions | version VER | caps");
++            eprintln!("usage: nv-native-invariants versions [--map FILE] | version VER [--map FILE] | caps");
+             std::process::exit(2);
+         }
+     };
+diff --git a/nvidia-prolapse/driver-source/native/src/compat_external.rs b/nvidia-prolapse/driver-source/native/src/compat_external.rs
+index a67b485..2d058da 100644
+--- a/nvidia-prolapse/driver-source/native/src/compat_external.rs
++++ b/nvidia-prolapse/driver-source/native/src/compat_external.rs
+@@ -2,7 +2,7 @@
+ //! Both Android ABIs and the host hash the same width-independent C probe rows.
+ use super::{data, Compat, Error, Profile, Result};
+ use sha2::{Digest, Sha256};
+-use std::{fmt::Write, fs::File, io::Read};
++use std::{fmt::Write, fs::File, io::Read, path::Path};
+ 
+ const LIMIT: u64 = 65536;
+ const HOST: &str = "/usr/share/nvrm/abi.map";
+@@ -27,14 +27,17 @@ fn fingerprint(profile: &Profile) -> String {
+     format!("{:x}", hash.finalize())
+ }
+ 
+-fn resolve(text: &str, requested: &str) -> std::result::Result<Compat, &'static str> {
++// A match is never sufficient: even records after it must validate.
++fn visit(text: &str, mut record: impl FnMut(&str, Compat)) -> std::result::Result<(), &'static str> {
++    if text.len() as u64 > LIMIT {
++        return Err("oversized NVIDIA ABI map");
++    }
+     let (header, rows) = text.split_once('\n').ok_or("missing header")?;
+     let digest = header.strip_prefix("NVRM-MAP-1 ").ok_or("unknown format")?;
+     if rows.is_empty() || !rows.ends_with('\n') || digest != format!("{:x}", Sha256::digest(rows)) {
+         return Err("incomplete map or SHA-256 mismatch");
+     }
+     let mut previous = None;
+-    let mut selected = None;
+     let mut verified = None;
+     for row in rows.lines() {
+         let mut words = row.split(' ');
+@@ -66,36 +69,55 @@ fn resolve(text: &str, requested: &str) -> std::result::Result<Compat, &'static
+             verified = Some((base, expected));
+         }
+         previous = Some(version);
++        record(version, compiled);
++    }
++    Ok(())
++}
++
++fn resolve(text: &str, requested: &str) -> std::result::Result<Compat, &'static str> {
++    let mut selected = None;
++    visit(text, |version, compiled| {
+         if version == requested {
+             selected = Some(compiled);
+         }
+-    }
++    })?;
+     selected.ok_or("no exact measured ABI; update nvrm-abi-data")
+ }
+ 
+-fn load() -> Result<String> {
++fn installed_path() -> &'static Path {
+     // The release gate runs bionic binaries on the host, outside the guest root.
+-    let path = if cfg!(target_os = "android") && std::path::Path::new("/vendor").exists() {
++    Path::new(if cfg!(target_os = "android") && Path::new("/vendor").exists() {
+         "/vendor/etc/nvrm.map"
+     } else {
+         HOST
+-    };
++    })
++}
++
++fn load(path: &Path) -> Result<String> {
+     let mut text = String::new();
+     File::open(path)
+         .and_then(|f| f.take(LIMIT + 1).read_to_string(&mut text))
+         .map_err(|e| Error::Io("read exact NVIDIA ABI map (install nvrm-abi-data)", e))?;
+-    if text.len() as u64 > LIMIT {
+-        return Err(Error::Contract("oversized NVIDIA ABI map".into()));
+-    }
+     Ok(text)
+ }
+ 
++#[cfg(feature = "diagnostics")]
++pub(crate) fn releases(path: Option<&Path>, record: impl FnMut(&str, Compat)) -> Result<()> {
++    let text = match load(path.unwrap_or_else(|| installed_path())) {
++        Err(Error::Io(_, e)) if path.is_none() && e.kind() == std::io::ErrorKind::NotFound => {
++            return Ok(());
++        }
++        result => result?,
++    };
++    visit(&text, record).map_err(|why| Error::Contract(format!("NVIDIA ABI map: {why}")))
++}
++
+ /// Client owns the actual module version; Compat identifies the compiled wire contract.
+ pub(crate) fn runtime(version: &str) -> Result<Compat> {
+     if let Ok(builtin) = Compat::for_version(version) {
+         return Ok(builtin);
+     }
+-    let text = load()?;
++    let text = load(installed_path())?;
+     resolve(&text, version).map_err(|why| Error::Contract(format!("NVIDIA {version}: {why}")))
+ }
+ 
+@@ -109,19 +131,35 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn measured_releases_use_the_compiled_r620_layout() {
+-        let base = Compat::for_version("620.73.04").unwrap();
+-        for v in [
+-            "620.70.06",
+-            "620.70.10",
+-            "620.85.02",
+-            "621.73.03",
+-            "621.73.04",
++    fn measured_releases_use_their_exact_compiled_layouts() {
++        for (version, reference) in [
++            ("580.196.11", "580.196.07"),
++            ("595.112.13", "595.112.07"),
++            ("620.70.06", "620.73.04"),
++            ("620.70.10", "620.73.04"),
++            ("620.85.02", "620.73.04"),
++            ("621.73.03", "620.73.04"),
++            ("621.73.04", "620.73.04"),
++            ("621.73.07", "620.73.04"),
+         ] {
+-            let compiled = resolve(MAP, v).unwrap();
+-            assert_eq!(compiled.version(), base.version());
++            assert_eq!(resolve(MAP, version).unwrap().version(), reference);
++        }
++    }
++
++    #[test]
++    fn exact_match_requires_a_complete_valid_map() {
++        let row = MAP.lines().find(|r| r.starts_with("620.70.06 ")).unwrap();
++        let map = seal(&format!("{row}\n"));
++        for unknown in ["620.70", "620.70.6", "620.70.07", "620.70.06 ", "620.*"] {
++            assert!(resolve(&map, unknown).is_err());
+         }
+-        assert!(resolve(MAP, "620.85.03").is_err());
++        let damaged = seal(&format!("{row}\ninvalid\n"));
++        assert_eq!(resolve(&damaged, "620.70.06").unwrap_err(), "invalid record");
++        let oversized = seal(&format!("{row}\n{}\n", "x".repeat(LIMIT as usize)));
++        assert_eq!(
++            resolve(&oversized, "620.70.06").unwrap_err(),
++            "oversized NVIDIA ABI map"
++        );
+     }
+ 
+     #[test]
+diff --git a/nvidia-prolapse/driver-source/native/src/diagnostics.rs b/nvidia-prolapse/driver-source/native/src/diagnostics.rs
+index 6046cc5..3929691 100644
+--- a/nvidia-prolapse/driver-source/native/src/diagnostics.rs
++++ b/nvidia-prolapse/driver-source/native/src/diagnostics.rs
+@@ -4,9 +4,10 @@
+ //! Nothing here relaxes a contract: every value is reported exactly, and
+ //! decisions remain those of `capabilities`, `fences` and `compat`.
+ use crate::{
+-    compat::Compat,
+-    rm::{Device, Result},
++    compat::{external, Compat},
++    rm::{Client, Device, Error, Result},
+ };
++use std::path::Path;
+ 
+ /// Exact semaphore-surface reply (NV2080_CTRL_CMD_FB_GET_SEMAPHORE_SURFACE_LAYOUT)
+ /// plus the payload mode `fences::payload_mode` derives from it.
+@@ -31,9 +32,10 @@ pub fn semaphore_layout(device: &Device) -> Result<SemaphoreLayout> {
+     })
+ }
+ 
+-/// Every exact release compiled into this backend with its static predicates.
++/// The exact driver release and the compiled layout used for its predicates.
+ pub struct VersionFacts {
+-    pub version: &'static str,
++    pub version: String,
++    pub abi_reference: &'static str,
+     pub client_abi: std::result::Result<(), String>,
+     pub semsurf_fences: std::result::Result<(), String>,
+     pub semsurf_bind: bool,
+@@ -42,9 +44,10 @@ pub struct VersionFacts {
+     pub identify_object: bool,
+ }
+ 
+-fn facts(compat: Compat) -> VersionFacts {
++fn facts(version: &str, compat: Compat) -> VersionFacts {
+     VersionFacts {
+-        version: compat.version(),
++        version: version.to_owned(),
++        abi_reference: compat.version(),
+         client_abi: compat.require_client_abi().map_err(|e| e.to_string()),
+         semsurf_fences: crate::fences::validate_compat(compat).map_err(|e| e.to_string()),
+         semsurf_bind: compat.supports_semsurf_bind(),
+@@ -54,13 +57,55 @@ fn facts(compat: Compat) -> VersionFacts {
+     }
+ }
+ 
+-pub fn recognized_versions() -> Vec<VersionFacts> {
+-    crate::compat::measured_versions().map(facts).collect()
++pub fn client_facts(client: &Client) -> VersionFacts {
++    facts(&client.version, client.compat)
+ }
+ 
+-/// Static facts for one version string, or the exact refusal Client::open gives.
+-pub fn version_facts(version: &str) -> std::result::Result<VersionFacts, String> {
+-    Compat::for_version(version)
+-        .map(facts)
+-        .map_err(|e| e.to_string())
++pub fn recognized_versions(map: Option<&Path>) -> Result<Vec<VersionFacts>> {
++    let mut all: Vec<_> = crate::compat::measured_versions()
++        .map(|c| facts(c.version(), c))
++        .collect();
++    external::releases(map, |v, c| all.push(facts(v, c)))?;
++    all.sort_unstable_by(|a, b| a.version.cmp(&b.version));
++    Ok(all)
++}
++
++/// Without an explicit map, apply exactly the same resolution as Client::open.
++pub fn version_facts(version: &str, map: Option<&Path>) -> Result<VersionFacts> {
++    let Some(path) = map else {
++        return external::runtime(version).map(|c| facts(version, c));
++    };
++    let mut selected = Compat::for_version(version).ok();
++    external::releases(Some(path), |v, c| {
++        if v == version {
++            selected = Some(c);
++        }
++    })?;
++    selected
++        .map(|c| facts(version, c))
++        .ok_or_else(|| Error::Contract(format!("NVIDIA {version}: no exact measured ABI")))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn mapped_driver_keeps_its_identity_and_reference() {
++        let map = Some(Path::new(concat!(
++            env!("CARGO_MANIFEST_DIR"),
++            "/tools/abi.map"
++        )));
++        let all = recognized_versions(map).unwrap();
++        for (version, reference) in [("620.73.04", "620.73.04"), ("621.73.07", "620.73.04")] {
++            let f = version_facts(version, map).unwrap();
++            assert_eq!(f.version, version);
++            assert_eq!(f.abi_reference, reference);
++            assert!(all
++                .iter()
++                .any(|v| v.version == version && v.abi_reference == reference));
++        }
++        assert!(version_facts("621.73.*", map).is_err());
++        assert!(version_facts("620.73.04", Some(Path::new(""))).is_err());
++    }
+ }
+diff --git a/nvidia-prolapse/driver-source/native/src/main.rs b/nvidia-prolapse/driver-source/native/src/main.rs
+index dc44874..0ee24bf 100644
+--- a/nvidia-prolapse/driver-source/native/src/main.rs
++++ b/nvidia-prolapse/driver-source/native/src/main.rs
+@@ -3,18 +3,34 @@ use nv_bionic_native::{
+     rm::{Client, Error},
+ };
+ 
++fn print_card(card: &abi::Card) {
++    println!(
++        "GPU {:04x}:{:02x}:{:02x}.{} vendor={:04x} device={:04x} minor={}",
++        card.pci.domain,
++        card.pci.bus,
++        card.pci.slot,
++        card.pci.function,
++        card.pci.vendor,
++        card.pci.device,
++        card.minor
++    );
++}
++
+ fn run() -> Result<(), Error> {
+-    let args: Vec<_> = std::env::args().skip(1).collect();
+-    if args.len() > 1
+-        || args
+-            .first()
+-            .is_some_and(|a| !["--abi", "--gpu-map", "--copy", "--compute"].contains(&a.as_str()))
++    let mut args = std::env::args().skip(1);
++    let arg = args.next();
++    let mode = arg.as_deref();
++    if args.next().is_some()
++        || !matches!(
++            mode,
++            None | Some("--abi" | "--info" | "--gpu-map" | "--copy" | "--compute")
++        )
+     {
+         return Err(Error::Contract(
+-            "usage: nv-native-check [--abi|--gpu-map|--copy|--compute]".into(),
++            "usage: nv-native-check [--abi|--info|--gpu-map|--copy|--compute]\n  --info  Query driver ABI, GPUs and physical video engines without VRAM tests.".into(),
+         ));
+     }
+-    if std::env::args().nth(1).as_deref() == Some("--abi") {
++    if mode == Some("--abi") {
+         for (name, size) in abi::layouts() {
+             println!("{name}\t{size}");
+         }
+@@ -30,22 +46,45 @@ fn run() -> Result<(), Error> {
+             "host libc"
+         }
+     );
+-    let card = client
+-        .cards()?
+-        .into_iter()
+-        .next()
+-        .ok_or_else(|| Error::Contract("no NVIDIA card returned by RM".into()))?;
+     println!(
+-        "GPU {:04x}:{:02x}:{:02x}.{} vendor={:04x} device={:04x} RM-ID={:#x} minor={}",
+-        card.pci.domain,
+-        card.pci.bus,
+-        card.pci.slot,
+-        card.pci.function,
+-        card.pci.vendor,
+-        card.pci.device,
+-        card.gpu_id,
+-        card.minor
++        "ABI source={} reference={}",
++        if client.version == client.compat.version() {
++            "builtin"
++        } else {
++            "external"
++        },
++        client.compat.version()
+     );
++    let cards = client.cards()?;
++    if cards.is_empty() {
++        return Err(Error::Contract("no NVIDIA card returned by RM".into()));
++    }
++    if mode == Some("--info") {
++        let mut failure = None;
++        for card in cards {
++            print_card(&card);
++            let pci = card.pci;
++            let path = format!(
++                "/proc/driver/nvidia/gpus/{:04x}:{:02x}:{:02x}.{:x}/information",
++                pci.domain, pci.bus, pci.slot, pci.function
++            );
++            if let Ok(info) = std::fs::read_to_string(path) {
++                if let Some(model) = info.lines().find_map(|s| s.strip_prefix("Model:")) {
++                    println!("  Model: {}", model.trim());
++                }
++            }
++            match client.device(card).and_then(|device| device.video_engines()) {
++                Ok(v) => println!("  NVDEC={:?} NVENC={:?}", v.nvdec, v.nvenc),
++                Err(e) => {
++                    eprintln!("  video engines unavailable: {e}");
++                    failure = Some(e);
++                }
++            }
++        }
++        return failure.map_or(Ok(()), Err);
++    }
++    let card = cards[0];
++    print_card(&card);
+     let device = client.device(card)?;
+     let classes = device.classes()?;
+     println!(
+@@ -53,7 +92,7 @@ fn run() -> Result<(), Error> {
+         classes.len()
+     );
+     let memory = device.allocate_vram(65536)?;
+-    if std::env::args().nth(1).as_deref() == Some("--gpu-map") {
++    if mode == Some("--gpu-map") {
+         let space = nv_bionic_native::gpu::AddressSpace::new(&device)?;
+         let gpu = space.map(&memory)?;
+         println!(
+@@ -61,11 +100,11 @@ fn run() -> Result<(), Error> {
+             gpu.address()
+         );
+     }
+-    if std::env::args().nth(1).as_deref() == Some("--copy") {
++    if mode == Some("--copy") {
+         let words = nv_bionic_native::gpu::copy_check(&device)?;
+         println!("GPU copy engine: {words} words copied correctly by hardware");
+     }
+-    if std::env::args().nth(1).as_deref() == Some("--compute") {
++    if mode == Some("--compute") {
+         let words = nv_bionic_native::gpu::compute_check(&device)?;
+         println!("GPU compute shader: {words} arithmetic results correct");
+     }
+diff --git a/nvidia-prolapse/driver-source/native/tools/abi.map b/nvidia-prolapse/driver-source/native/tools/abi.map
+index e7ba889..8c6d511 100644
+--- a/nvidia-prolapse/driver-source/native/tools/abi.map
++++ b/nvidia-prolapse/driver-source/native/tools/abi.map
+@@ -1,6 +1,9 @@
+-NVRM-MAP-1 1fd0d5e58d943680e9630c0f4db4096170fdcd28b881594cd354844eb2ea1d90
++NVRM-MAP-1 27391500e51275877ce7cc81c16e2989772b672949012fc5b6354c35e25898d3
++580.196.11 853787f5371efe9ddcaf02b139e68b5032045d7d 580.196.07 b93f8562ae584723374a08850f35bff2dbb6b8c4a16b6cc269c8f7f1950b721d
++595.112.13 8c8e0a62b6b8825daf8afb3a2860ca33c2061793 595.112.07 c517596b8394eb155fe0243ce72d5a37fce73315132c085bf6a539fcb7928a57
+ 620.70.06 e6a2e01579fbbd1ca2ed43fef2ee2589e9bd8bd9 620.73.04 efa2cff0c636da352ba66503dcc3ef3a940007f3736056599d5bfddf273ebaac
+ 620.70.10 794d19b17afe4a1fedd59e5ef358ffb2dec826bf 620.73.04 efa2cff0c636da352ba66503dcc3ef3a940007f3736056599d5bfddf273ebaac
+ 620.85.02 f6913565e860631c94879f463d0f3e0a7e7da9e2 620.73.04 efa2cff0c636da352ba66503dcc3ef3a940007f3736056599d5bfddf273ebaac
+ 621.73.03 3d1bfa1e61d19023f379f1c94472bab1eb9ede89 620.73.04 efa2cff0c636da352ba66503dcc3ef3a940007f3736056599d5bfddf273ebaac
+ 621.73.04 15904f53613c26229d315785eaf2729dec6fe6bf 620.73.04 efa2cff0c636da352ba66503dcc3ef3a940007f3736056599d5bfddf273ebaac
++621.73.07 e1c62f6b3c880db869f27ee8d8b5a05398154196 620.73.04 efa2cff0c636da352ba66503dcc3ef3a940007f3736056599d5bfddf273ebaac
+-- 
+2.56.1
+

@@ -1,0 +1,617 @@
+From c76bf533878e1fae32f1f2a04e41e28023aabb85 Mon Sep 17 00:00:00 2001
+From: cagedbird043 <cagedbird043@gmail.com>
+Date: Thu, 24 Dec 2026 12:55:29 +0800
+Subject: [PATCH 85/88] =?utf-8?q?=E6=8C=89=E5=AE=9E=E9=99=85=20NVDEC=20?=
+ =?utf-8?q?=E5=AE=9E=E4=BE=8B=E5=8C=B9=E9=85=8D=E8=A7=A3=E7=A0=81=E8=83=BD?=
+ =?utf-8?q?=E5=8A=9B=E5=B9=B6=E7=BB=9F=E4=B8=80=E8=A7=86=E9=A2=91=E5=BC=95?=
+ =?utf-8?q?=E6=93=8E=E6=9E=9A=E4=B8=BE?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .../driver-source/native/src/nvdec.rs         |  41 ++++---
+ .../driver-source/native/src/rm.rs            |  65 +++++++++++
+ .../driver-source/native/src/video/channel.rs |  58 +++-------
+ .../driver-source/native/src/video/mod.rs     | 107 ++++++++++++------
+ .../driver-source/native/src/video/pretend.rs |  36 ++++++
+ .../driver-source/native/src/video/session.rs |  16 +--
+ .../driver-source/native/tools/probe-video.py |   8 +-
+ 7 files changed, 233 insertions(+), 98 deletions(-)
+
+diff --git a/nvidia-prolapse/driver-source/native/src/nvdec.rs b/nvidia-prolapse/driver-source/native/src/nvdec.rs
+index 1a569c3..28e1c17 100644
+--- a/nvidia-prolapse/driver-source/native/src/nvdec.rs
++++ b/nvidia-prolapse/driver-source/native/src/nvdec.rs
+@@ -8,8 +8,8 @@
+ //!   channel_descendant.c:243 (engine-object alloc binds the runlist),
+ //!   kernel_nvdec_engdesc.c:66-100 (NV_BSP_ALLOCATION_PARAMETERS mandatory,
+ //!   size checked, engineInstance selects NVDEC n), nvos.h:2942
+-//!   (NV_NVDEC_ALLOCATION_PARAMETERS), cl2080_notification.h:305
+-//!   (NV2080_ENGINE_TYPE_NVDEC0 = BSP = 0x13).
++//!   (NV_NVDEC_ALLOCATION_PARAMETERS), cl2080_notification.h:305-313
++//!   (NV2080_ENGINE_TYPE_NVDEC0..7).
+ //! - Method stream + buffer geometry: tinygrad (MIT) runtime/ops_nv.py
+ //!   NVEncDecQueue.encdec (:203-226) and NVDevice._ensure_has_vid_hw
+ //!   (:697-711, Blackwell 0x4dc 2 MiB intra buffer); checkout 37132d7
+@@ -38,7 +38,6 @@ use std::{rc::Rc, time::Duration, time::Instant};
+ 
+ /// Public NVDEC classes, newest first (clc9b0.h, clcdb0.h, clcfb0.h).
+ pub const DECODER_CLASSES: [u32; 4] = [0xcfb0, 0xcdb0, 0xc9b0, 0xc7b0];
+-const NV2080_ENGINE_TYPE_NVDEC0: u32 = 0x13;
+ 
+ const fn round_up(v: usize, a: usize) -> usize {
+     v.div_ceil(a) * a
+@@ -95,7 +94,7 @@ fn alloc_zeroed(
+     Ok((memory, va))
+ }
+ 
+-/// An NVDEC channel on our own VA space: TSG on the NVDEC0 runlist, SYNC
++/// An NVDEC channel on our own VA space: TSG on the selected runlist, SYNC
+ /// context share, 0xC96F GPFIFO and the decoder class object. Frames are
+ /// submitted one at a time and waited on with a host semaphore release.
+ pub struct VideoChannel {
+@@ -121,11 +120,30 @@ const ENTRIES: usize = 1024;
+ 
+ impl VideoChannel {
+     pub fn new(device: &Rc<Device>) -> Result<Self> {
++        Self::for_codec(device, None)
++    }
++
++    fn for_codec(device: &Rc<Device>, codec: Option<u32>) -> Result<Self> {
+         let classes = device.classes()?;
+         let decoder_class = DECODER_CLASSES
+             .into_iter()
+             .find(|c| classes.contains(c))
+             .ok_or_else(|| Error::Contract("no NVDEC class exposed by RM".into()))?;
++        let mut selected = None;
++        for instance in device.video_engines()?.nvdec {
++            if let Some(codec) = codec {
++                let p = crate::video::BspCapsV2::query(device, instance)?;
++                let caps = crate::video::NvdecEngineCaps::from_caps_table(p.caps_tbl, decoder_class);
++                if !caps.decodes(codec) {
++                    continue;
++                }
++            }
++            selected = Some(instance);
++            break;
++        }
++        let engine_instance = selected
++            .ok_or_else(|| Error::Contract("no suitable NVDEC instance exposed by RM".into()))?;
++        let engine = device.nvdec_type(engine_instance)?;
+         if !classes.contains(&0xc96f) {
+             return Err(Error::Contract(
+                 "spike assumes Blackwell host class 0xc96f".into(),
+@@ -145,11 +163,11 @@ impl VideoChannel {
+         for i in 0..65536 / 4 {
+             ring.write_u32(i * 4, 0)?;
+         }
+-        // TSG on the NVDEC0 runlist; kernel_channel.c requires channel engine ==
++        // TSG on the selected runlist; kernel_channel.c requires channel engine ==
+         // TSG engine and takes the VA space from the context share.
+         let mut group_params = crate::abi::ChannelGroup {
+             vaspace: space.vaspace.handle,
+-            engine: NV2080_ENGINE_TYPE_NVDEC0,
++            engine,
+             ..Default::default()
+         };
+         let group = Object::new(
+@@ -177,7 +195,7 @@ impl VideoChannel {
+             fifo_address: queue_va.address(),
+             entries: ENTRIES as u32,
+             context_share: context.handle,
+-            engine: NV2080_ENGINE_TYPE_NVDEC0,
++            engine,
+             ..Default::default()
+         };
+         channel_params.userd_memory[0] = queue_memory.handle;
+@@ -189,12 +207,9 @@ impl VideoChannel {
+             &mut channel_params,
+             vec![Rc::clone(&group), Rc::clone(&context)],
+         )?;
+-        device.client.compat.require_constant(
+-            "NV2080_ENGINE_TYPE_NVDEC0",
+-            NV2080_ENGINE_TYPE_NVDEC0 as u64,
+-        )?;
+         let mut decoder_params = crate::abi::VideoDecoder {
+             size: std::mem::size_of::<crate::abi::VideoDecoder>() as u32,
++            engine_instance,
+             ..Default::default()
+         };
+         let decoder = Object::new(
+@@ -311,7 +326,7 @@ impl Drop for VideoChannel {
+ /// Decode `stream` frame by frame (one submission per frame). Returns the
+ /// raw output surfaces.
+ pub fn decode_hevc(device: &Rc<Device>, stream: &HevcStream) -> Result<DecodeReport> {
+-    let mut ch = VideoChannel::new(device)?;
++    let mut ch = VideoChannel::for_codec(device, Some(crate::video::CODEC_HEVC))?;
+     let decoder_class = ch.decoder_class;
+ 
+     // Geometry (tinygrad ops_nv.py _ensure_has_vid_hw / encdec).
+@@ -541,7 +556,7 @@ pub fn vp9_pic(
+ pub fn decode_vp9(device: &Rc<Device>, packets: &[&[u8]]) -> Result<Vp9Report> {
+     use crate::nvdec_drv::{Pod, Vp9EntropyCounts};
+     use crate::vp9::{split_superframe, tile_sizes, Vp9State};
+-    let mut ch = VideoChannel::new(device)?;
++    let mut ch = VideoChannel::for_codec(device, Some(crate::video::CODEC_VP9))?;
+     let decoder_class = ch.decoder_class;
+     let max_packet = packets.iter().map(|p| p.len()).max().unwrap_or(0);
+     let (bits_mem, bits) = ch.buffer(round_up(max_packet + 4096, 1 << 16))?;
+diff --git a/nvidia-prolapse/driver-source/native/src/rm.rs b/nvidia-prolapse/driver-source/native/src/rm.rs
+index 69abc06..7e981ce 100644
+--- a/nvidia-prolapse/driver-source/native/src/rm.rs
++++ b/nvidia-prolapse/driver-source/native/src/rm.rs
+@@ -423,6 +423,34 @@ impl Drop for Client {
+     }
+ }
+ 
++// cl2080_notification.h: NVENC3 does not follow NVENC2.
++const NVDEC_TYPES: [u32; 8] = [0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a];
++const NVENC_TYPES: [u32; 4] = [0x1b, 0x1c, 0x1d, 0x3f];
++
++/// Sorted physical instance IDs reported by RM, not runlist engine types.
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct VideoEngines {
++    pub nvdec: Vec<u32>,
++    pub nvenc: Vec<u32>,
++}
++
++impl VideoEngines {
++    fn from_types(types: &[u32]) -> Self {
++        let instances = |known: &[u32]| {
++            known.iter().enumerate()
++                .filter(|(_, ty)| types.contains(ty))
++                .map(|(instance, _)| instance as u32)
++                .collect()
++        };
++        Self { nvdec: instances(&NVDEC_TYPES), nvenc: instances(&NVENC_TYPES) }
++    }
++
++    pub(crate) fn nvenc_binding(&self, ordinal: usize) -> Option<(u32, u32)> {
++        let &instance = self.nvenc.get(ordinal)?;
++        Some((*NVENC_TYPES.get(instance as usize)?, instance))
++    }
++}
++
+ pub struct Device {
+     pub(crate) client: Rc<Client>,
+     pub(crate) handle: u32,
+@@ -437,6 +465,27 @@ pub struct Device {
+     cpu_map_failed: Cell<bool>,
+ }
+ impl Device {
++    pub fn video_engines(&self) -> Result<VideoEngines> {
++        // GET_ENGINES checks the supplied capacity. probe-video.py checks
++        // both its layout against GET_CLASSLIST and the engine type bounds.
++        let mut types = [0u32; 128];
++        let mut query = abi::ClassList {
++            count: types.len() as u32,
++            classes: types.as_mut_ptr() as u64,
++            ..Default::default()
++        };
++        self.client.control(self.subdevice, 0x20800123, &mut query)?;
++        let list = types.get(..query.count as usize)
++            .ok_or_else(|| Error::DeviceLost("invalid RM engine count".into()))?;
++        Ok(VideoEngines::from_types(list))
++    }
++
++    pub(crate) fn nvdec_type(&self, instance: u32) -> Result<u32> {
++        self.client.compat.require_constant("NV2080_ENGINE_TYPE_NVDEC0", NVDEC_TYPES[0] as u64)?;
++        NVDEC_TYPES.get(instance as usize).copied()
++            .ok_or_else(|| Error::Contract(format!("invalid NVDEC instance {instance}")))
++    }
++
+     pub(crate) fn cpu_mapping_failed(&self) -> bool {
+         self.cpu_map_failed.get()
+     }
+@@ -1540,6 +1589,22 @@ pub(crate) fn select_accessible_card(
+ mod select_tests {
+     use super::*;
+     use std::io::{Error as IoError, ErrorKind};
++
++    #[test]
++    fn sparse_video_instances_are_physical_sorted_and_unique() {
++        let engines = VideoEngines::from_types(&[0x3f, 0x1a, 0x1d, 0x16, 0x1d, 0x16, 0x1e]);
++        assert_eq!(engines.nvdec, [3, 7]);
++        assert_eq!(engines.nvenc, [2, 3]);
++        assert_eq!(engines.nvenc_binding(0), Some((0x1d, 2)));
++        assert_eq!(engines.nvenc_binding(1), Some((0x3f, 3)));
++        assert_eq!(engines.nvenc_binding(2), None);
++        let engines = VideoEngines::from_types(&[0x1c]);
++        assert!(engines.nvdec.is_empty());
++        assert_eq!(engines.nvenc_binding(0), Some((0x1c, 1)));
++        assert_eq!(VideoEngines::from_types(&[0x13, 0x1e]).nvenc_binding(0), None);
++        assert_eq!(VideoEngines::from_types(&[0x12, 0x1e, 0x40]), VideoEngines::default());
++    }
++
+     fn card(bus: u8, minor: u32) -> abi::Card {
+         abi::Card {
+             valid: 1,
+diff --git a/nvidia-prolapse/driver-source/native/src/video/channel.rs b/nvidia-prolapse/driver-source/native/src/video/channel.rs
+index 7adbb6c..21c5df9 100644
+--- a/nvidia-prolapse/driver-source/native/src/video/channel.rs
++++ b/nvidia-prolapse/driver-source/native/src/video/channel.rs
+@@ -18,20 +18,6 @@ use crate::{
+ };
+ use std::{os::fd::AsRawFd, rc::Rc, time::Duration};
+ 
+-const NV2080_ENGINE_TYPE_NVDEC0: u32 = 0x13;
+-// cl2080_notification.h: NVENC3 is not contiguous with NVENC0..2.
+-const NVENC_TYPES: [u32; 4] = [0x1b, 0x1c, 0x1d, 0x3f];
+-
+-fn nvenc_binding(engines: &[u32], ordinal: usize) -> VResult<(u32, u32)> {
+-    NVENC_TYPES.iter().enumerate()
+-        .filter(|(_, ty)| engines.contains(ty))
+-        .nth(ordinal)
+-        .map(|(instance, &ty)| (ty, instance as u32))
+-        .ok_or_else(|| VideoError::Unsupported(format!(
+-            "NVENC ordinal {ordinal} unavailable in RM engine list {engines:#x?}"
+-        )))
+-}
+-
+ const ENTRIES: usize = 1024;
+ const COMMAND_BYTES: usize = 65536;
+ 
+@@ -59,21 +45,25 @@ pub struct EngineChannel {
+ 
+ impl EngineChannel {
+     pub fn decode(device: &Rc<Device>, space: &AddressSpace, class: u32) -> VResult<Self> {
+-        Self::new(device, space, NV2080_ENGINE_TYPE_NVDEC0, 0, class, 4)
++        let engines = device.video_engines()?;
++        let &instance = engines.nvdec.first()
++            .ok_or_else(|| VideoError::Unsupported("RM exposes no NVDEC engine".into()))?;
++        Self::decode_on(device, space, class, instance)
++    }
++
++    pub(super) fn decode_on(
++        device: &Rc<Device>, space: &AddressSpace, class: u32, instance: u32,
++    ) -> VResult<Self> {
++        Self::new(device, space, device.nvdec_type(instance)?, instance, class, 4)
+     }
+ 
+     pub fn encode(device: &Rc<Device>, space: &AddressSpace, class: u32, ordinal: usize) -> VResult<Self> {
+-        // GET_ENGINES checks the supplied capacity before writing the list.
+-        let mut engines = [0u32; 128];
+-        let mut query = crate::abi::ClassList {
+-            count: engines.len() as u32,
+-            classes: engines.as_mut_ptr() as u64,
+-            ..Default::default()
+-        };
+-        device.client.control(device.subdevice, 0x20800123, &mut query)?;
+-        let list = engines.get(..query.count as usize)
+-            .ok_or_else(|| VideoError::DeviceLost("invalid RM engine count".into()))?;
+-        let (engine, instance) = nvenc_binding(list, ordinal)?;
++        let engines = device.video_engines()?;
++        let (engine, instance) = engines.nvenc_binding(ordinal).ok_or_else(|| {
++            VideoError::Unsupported(format!(
++                "NVENC ordinal {ordinal} unavailable in RM instances {:?}", engines.nvenc
++            ))
++        })?;
+         Self::new(device, space, engine, instance, class, 0)
+     }
+ 
+@@ -157,12 +147,6 @@ impl EngineChannel {
+             &mut channel_params,
+             vec![Rc::clone(&group), Rc::clone(&context)],
+         )?;
+-        if engine == NV2080_ENGINE_TYPE_NVDEC0 {
+-            device.client.compat.require_constant(
+-                "NV2080_ENGINE_TYPE_NVDEC0",
+-                u64::from(NV2080_ENGINE_TYPE_NVDEC0),
+-            )?;
+-        }
+         let mut engine_params = crate::abi::VideoDecoder {
+             size: std::mem::size_of::<crate::abi::VideoDecoder>() as u32,
+             engine_instance,
+@@ -359,16 +343,6 @@ impl Drop for EngineChannel {
+ mod tests {
+     use super::nvdec_usermode_class;
+     #[test]
+-    fn nvenc_runlist_and_object_use_the_same_physical_instance() {
+-        use super::nvenc_binding;
+-        assert_eq!(nvenc_binding(&[0x13, 0x1c], 0).unwrap(), (0x1c, 1));
+-        assert_eq!(nvenc_binding(&[0x3f, 0x1d, 0x1b], 0).unwrap(), (0x1b, 0));
+-        assert_eq!(nvenc_binding(&[0x3f, 0x1d, 0x1d], 0).unwrap(), (0x1d, 2));
+-        assert_eq!(nvenc_binding(&[0x3f, 0x1d, 0x1d], 1).unwrap(), (0x3f, 3));
+-        assert!(nvenc_binding(&[0x13, 0x1e], 0).is_err());
+-        assert!(nvenc_binding(&[0x1c], 1).is_err());
+-    }
+-    #[test]
+     fn fence_timeout_keeps_structured_ticket() {
+         use std::os::fd::AsRawFd;
+         let (reader,_writer)=std::os::unix::net::UnixStream::pair().unwrap();
+diff --git a/nvidia-prolapse/driver-source/native/src/video/mod.rs b/nvidia-prolapse/driver-source/native/src/video/mod.rs
+index ce7644d..b6ae772 100644
+--- a/nvidia-prolapse/driver-source/native/src/video/mod.rs
++++ b/nvidia-prolapse/driver-source/native/src/video/mod.rs
+@@ -538,6 +538,14 @@ pub struct BspCapsV2 {
+     pub instance_id: u32,
+ }
+ 
++impl BspCapsV2 {
++    pub(crate) fn query(device: &rm::Device, instance_id: u32) -> rm::Result<Self> {
++        let mut p = Self { instance_id, ..Default::default() };
++        device.client.control(device.handle, 0x801c02, &mut p)?;
++        Ok(p)
++    }
++}
++
+ /// What stock does with one NVDEC engine's BSP capsTbl (ELF 0x4fd02; read by the per-engine predicates 0x2c360 / 0x2c470). The bits are reported by GSP per engine at
+ /// runtime, they are not a property of the NVDEC class; the class only decides whether capsTbl[3] counts
+ /// (C9B0 and newer). Unmeasured bit meanings beyond that use are not assumed.
+@@ -595,8 +603,7 @@ impl NvdecEngineCaps {
+ /// Static capabilities per codec and NVDEC class, as stock's decoder-caps query decides them (ELF
+ /// 0x2c520) intersected with what this library implements (8-bit H.264
+ /// 4:2:0 up to 4096², HEVC Main/Main 10, VP9 profiles 0/2, AV1 Main 8/10-bit). `engine` is the BSP caps of
+-/// the engine sessions submit to (NVDEC0): stock asks whether *any* present engine qualifies (0x2c420,
+-/// 0x2c470); this library drives NVDEC0 only, so it asks that engine.
++/// one physical engine. [`VideoDevice::caps`] picks the best present engine for this codec.
+ pub fn caps(codec: u32, class: u32, engine: &NvdecEngineCaps) -> NvVideoCaps {
+     let g = NvdecGen::of(class);
+     let mut c = NvVideoCaps {
+@@ -706,16 +713,18 @@ pub struct NvVideoDeviceInfo {
+     pub name: [u8; 64],
+ }
+ 
+-/// The device handle: PCI identity + NVDEC class only. Sessions open their
++/// The device handle: PCI identity, class and per-instance BSP caps. Sessions open their
+ /// own RM client so that a session can live on any thread (RM objects are
+ /// thread-confined `Rc`s).
+ #[derive(Clone, Debug)]
+ pub struct VideoDevice {
+     pub pci: [u32; 4],
+     pub info: NvVideoDeviceInfo,
+-    /// BSP caps of NVDEC0, the engine sessions submit to, and the raw capsTbl they were read from.
++    /// First available engine (ordinal zero), not necessarily physical NVDEC0.
++    pub engine0_instance: Option<u32>,
+     pub engine0: NvdecEngineCaps,
+     pub engine0_caps_tbl: [u8; 8],
++    other_engines: Vec<(u32, NvdecEngineCaps)>,
+ }
+ 
+ fn pci_string(p: [u32; 4]) -> String {
+@@ -780,44 +789,72 @@ impl VideoDevice {
+         device
+             .client
+             .control(device.subdevice, 0x20801701, &mut arch)?;
+-        // Stock reads every present engine's caps at device init and fails the device when the control
+-        // fails (gens.rs `engine_records_4fc88`, ELF 0x4fc88); sessions here use NVDEC0 only.
+-        let mut p = BspCapsV2::default();
+-        let engine0 = if nvdec_class != 0 {
+-            device
+-                .client
+-                .control(device.handle, 0x801c02, &mut p)
+-                .map_err(|e| {
+-                    VideoError::Unsupported(format!(
+-                        "NV0080_CTRL_CMD_BSP_GET_CAPS_V2 (NVDEC0) failed: {e}"
+-                    ))
+-                })?;
+-            NvdecEngineCaps::from_caps_table(p.caps_tbl, nvdec_class)
++        let instances = if nvdec_class == 0 {
++            Vec::new()
+         } else {
+-            NvdecEngineCaps::default()
++            device.video_engines()?.nvdec
+         };
++        let info = NvVideoDeviceInfo {
++            abi_version: ABI_VERSION,
++            pci_vendor: 0x10de,
++            pci_device: u32::from(card_device),
++            chipset: arch[0] | arch[1],
++            nvdec_class,
++            nvdec_engines: instances.len() as u32,
++            name,
++        };
++        Self::with_engines(pci, info, &instances, |instance| {
++            BspCapsV2::query(&device, instance).map(|p| p.caps_tbl).map_err(|e| {
++                VideoError::Unsupported(format!(
++                    "NV0080_CTRL_CMD_BSP_GET_CAPS_V2 (NVDEC{instance}) failed: {e}"
++                ))
++            })
++        })
++    }
++
++    // Like stock (engine_records_4fc88), require a successful BSP query for
++    // every present instance. Never infer capabilities from a missing table.
++    fn with_engines(
++        pci: [u32; 4],
++        info: NvVideoDeviceInfo,
++        instances: &[u32],
++        mut query: impl FnMut(u32) -> VResult<[u8; 8]>,
++    ) -> VResult<Self> {
++        let mut engines = instances.iter().copied();
++        let engine0_instance = engines.next();
++        let table = engine0_instance.map(&mut query).transpose()?;
++        let parse = |t| NvdecEngineCaps::from_caps_table(t, info.nvdec_class);
++        let mut other_engines = Vec::with_capacity(engines.len());
++        for instance in engines {
++            other_engines.push((instance, parse(query(instance)?)));
++        }
+         Ok(Self {
+             pci,
+-            engine0,
+-            engine0_caps_tbl: p.caps_tbl,
+-            info: NvVideoDeviceInfo {
+-                abi_version: ABI_VERSION,
+-                pci_vendor: 0x10de,
+-                pci_device: u32::from(card_device),
+-                chipset: arch[0] | arch[1],
+-                nvdec_class,
+-                // Sessions drive NVDEC0 only (the stock 0x13/0x16 alternation is
+-                // optional).
+-                nvdec_engines: u32::from(nvdec_class != 0),
+-                name,
+-            },
++            info,
++            engine0_instance,
++            engine0: table.map(parse).unwrap_or_default(),
++            engine0_caps_tbl: table.unwrap_or_default(),
++            other_engines,
+         })
+     }
++
++    // Only VP9 has a per-instance bit-depth gate. Prefer its widest mask for
++    // capability queries; for sessions prefer the first engine that fits.
++    // Keep the best non-matching record so the normal caps checks explain a refusal.
++    fn decoder(&self, codec: u32, depth: Option<u32>) -> Option<(u32, NvdecEngineCaps)> {
++        let high = codec == CODEC_VP9 && depth != Some(8);
++        self.engine0_instance.into_iter().map(|id| (id, self.engine0))
++            .chain(self.other_engines.iter().copied())
++            .min_by_key(|(_, e)| (!e.decodes(codec), high && !e.vp9_high_bit_depth))
++    }
+     pub fn caps(&self, codec: u32) -> VResult<NvVideoCaps> {
+         if !(CODEC_H264..=CODEC_AV1).contains(&codec) {
+             return Err(VideoError::Invalid(format!("unknown codec {codec}")));
+         }
+-        Ok(caps(codec, self.info.nvdec_class, &self.engine0))
++        Ok(match self.decoder(codec, None) {
++            Some((_, engine)) => caps(codec, self.info.nvdec_class, &engine),
++            None => NvVideoCaps { codec, ..Default::default() },
++        })
+     }
+ }
+ 
+@@ -902,14 +939,14 @@ mod tests {
+         assert_eq!((w(8), w(10)), (0x48000, 0x190000));
+     }
+ 
+-    /// Live: NVDEC0's BSP capsTbl on this host and what it enables (`cargo test -- --ignored engine0`).
++    /// Live: first available NVDEC's BSP capsTbl (`cargo test -- --ignored engine0`).
+     #[test]
+     #[ignore = "needs an NVIDIA GPU"]
+     fn engine0_bsp_caps_live() {
+         let d = VideoDevice::open().unwrap();
+         println!(
+-            "class {:#x} capsTbl {:02x?} -> {:?}",
+-            d.info.nvdec_class, d.engine0_caps_tbl, d.engine0
++            "class {:#x} instance {:?} capsTbl {:02x?} -> {:?}",
++            d.info.nvdec_class, d.engine0_instance, d.engine0_caps_tbl, d.engine0
+         );
+     }
+ 
+diff --git a/nvidia-prolapse/driver-source/native/src/video/pretend.rs b/nvidia-prolapse/driver-source/native/src/video/pretend.rs
+index c60a1b4..35b8334 100644
+--- a/nvidia-prolapse/driver-source/native/src/video/pretend.rs
++++ b/nvidia-prolapse/driver-source/native/src/video/pretend.rs
+@@ -376,6 +376,42 @@ fn relocation_form() {
+     assert_eq!(w, [0x6002_8101, 0x1234_5678, 0]);
+ }
+ 
++#[test]
++fn sparse_decoders_match_caps_and_session_depth() {
++    use super::{NvVideoDeviceInfo, VideoDevice};
++    let info = NvVideoDeviceInfo {
++        abi_version: super::ABI_VERSION,
++        pci_vendor: 0x10de,
++        pci_device: 0,
++        chipset: 0,
++        nvdec_class: 0xc9b0,
++        nvdec_engines: 2,
++        name: [0; 64],
++    };
++    let dev = VideoDevice::with_engines([0; 4], info, &[3, 7], |id| Ok(match id {
++        3 => [1, 0, 1, 1, 0, 0, 0, 0], // HEVC, 8-bit VP9
++        7 => [1, 1, 0, 1, 0x10, 0, 0, 0], // H.264, high-bit-depth VP9
++        _ => panic!("unexpected BSP instance {id}"),
++    })).unwrap();
++    assert_eq!(dev.caps(CODEC_H264).unwrap().supported, 1);
++    assert_eq!(dev.decoder(CODEC_H264, Some(8)).unwrap().0, 7);
++    assert_eq!(dev.decoder(CODEC_HEVC, Some(10)).unwrap().0, 3);
++    assert_eq!(dev.caps(CODEC_AV1).unwrap().supported, 0);
++    assert_eq!(dev.caps(CODEC_VP9).unwrap().bit_depth_mask, 1 << 8 | 1 << 10);
++    assert_eq!(dev.decoder(CODEC_VP9, Some(8)).unwrap().0, 3);
++    for depth in [10, 12] {
++        let (instance, caps) = dev.decoder(CODEC_VP9, Some(depth)).unwrap();
++        assert_eq!(instance, 7);
++        assert_ne!(super::external_caps(CODEC_VP9, info.nvdec_class, &caps).bit_depth_mask & (1 << depth), 0);
++    }
++
++    let empty = VideoDevice::with_engines(
++        [0; 4], NvVideoDeviceInfo { nvdec_engines: 0, ..info }, &[], |_| unreachable!(),
++    ).unwrap();
++    assert_eq!(empty.caps(CODEC_H264).unwrap().supported, 0);
++    assert!(empty.decoder(CODEC_HEVC, Some(8)).is_none());
++}
++
+ /// Session-level capabilities per class as stock's caps query (gens.rs `decoder_caps_2c520`), with the
+ /// verification opt-in off.
+ #[test]
+diff --git a/nvidia-prolapse/driver-source/native/src/video/session.rs b/nvidia-prolapse/driver-source/native/src/video/session.rs
+index d459525..5ae62c9 100644
+--- a/nvidia-prolapse/driver-source/native/src/video/session.rs
++++ b/nvidia-prolapse/driver-source/native/src/video/session.rs
+@@ -351,19 +351,21 @@ impl Session {
+         if class == 0 {
+             return Err(VideoError::Unsupported("GPU exposes no NVDEC class".into()));
+         }
++        let (instance, engine) = dev.decoder(info.codec, Some(info.bit_depth))
++            .ok_or_else(|| VideoError::Unsupported("RM exposes no NVDEC engine".into()))?;
+         let bitstream_input = custom.is_none();
+         let caps = if bitstream_input {
+-            super::caps(info.codec, class, &dev.engine0)
++            super::caps(info.codec, class, &engine)
+         } else {
+-            super::external_caps(info.codec, class, &dev.engine0)
++            super::external_caps(info.codec, class, &engine)
+         };
+         if caps.supported == 0 {
+             let why = if let Some(gap) = super::class_gap(info.codec, class) {
+                 gap.to_string()
+             } else if !NvdecGen::of(class).turing_plus() {
+                 "stock NVDEC does not decode it on this class".to_string()
+-            } else if !dev.engine0.decodes(info.codec) {
+-                "NVDEC0's BSP caps (NV0080_CTRL_CMD_BSP_GET_CAPS_V2) disable this codec, as stock reads them"
++            } else if !engine.decodes(info.codec) {
++                "no available NVDEC instance enables this codec in NV0080_CTRL_CMD_BSP_GET_CAPS_V2"
+                     .to_string()
+             } else if info.codec == super::CODEC_AV1 && !NvdecGen::of(class).ga10x_plus() {
+                 "NVDEC AV1 needs GA10x or newer (stock: Turing, GA100 and Hopper have none)"
+@@ -398,8 +400,8 @@ impl Session {
+             )));
+         }
+         if let Some(why) = bit_depth_refusal(info.codec, info.bit_depth, caps.bit_depth_mask) {
+-            let hint = if info.codec == super::CODEC_VP9 && !dev.engine0.vp9_high_bit_depth {
+-                ": NVDEC0's BSP caps report no high-bit-depth VP9 (capsTbl[4] bit 4), as stock reads them"
++            let hint = if info.codec == super::CODEC_VP9 && !engine.vp9_high_bit_depth {
++                ": no available NVDEC reports high-bit-depth VP9 (capsTbl[4] bit 4)"
+             } else {
+                 ""
+             };
+@@ -449,7 +451,7 @@ impl Session {
+         let (device, _) = open_rm(Some(dev.pci))?;
+         let drm = open_render_node(dev.pci)?;
+         let space = AddressSpace::new(&device)?;
+-        let nvdec = EngineChannel::decode(&device, &space, class)?;
++        let nvdec = EngineChannel::decode_on(&device, &space, class, instance)?;
+         let copy = CopyEngine::new(&device, &space)?;
+         let mut side = Vec::new();
+         codec.allocate(
+diff --git a/nvidia-prolapse/driver-source/native/tools/probe-video.py b/nvidia-prolapse/driver-source/native/tools/probe-video.py
+index 29ece41..b0e6685 100644
+--- a/nvidia-prolapse/driver-source/native/tools/probe-video.py
++++ b/nvidia-prolapse/driver-source/native/tools/probe-video.py
+@@ -3,7 +3,7 @@
+ Reads only prefetched upstream git blobs. No GPU or C executable is run.
+ NVDEC classes (NVxxB0_VIDEO_DECODER) take NV_BSP_ALLOCATION_PARAMETERS
+ (= NV_NVDEC_ALLOCATION_PARAMETERS, nvos.h); kernel_nvdec_engdesc.c rejects a
+-missing payload or a size mismatch. Channels/TSGs select NV2080_ENGINE_TYPE_NVDEC0.
++missing payload or a size mismatch. Channels/TSGs select the corresponding physical runlist.
+ NV0080_CTRL_CMD_BSP_GET_CAPS_V2 (ctrl0080bsp.h) is the per-NVDEC-instance caps table stock
+ libnvcuvid reads at device init (615.71.09 ELF 0x4fc88); 610+ moved it to
+ ctrl0080nvdec.h (NVDEC_* names, BSP_* kept as aliases), so the header is whichever the tag has.
+@@ -102,6 +102,12 @@ _Static_assert(NV2080_CTRL_CMD_GPU_GET_ENGINES == 0x20800123, "engine query");
+ _Static_assert(sizeof(Engines) == sizeof(Classes) && _Alignof(Engines) == _Alignof(Classes), "list ABI");
+ #define SAME_FIELD(a,b) (offsetof(Engines,a) == offsetof(Classes,b) && sizeof(((Engines*)0)->a) == sizeof(((Classes*)0)->b))
+ _Static_assert(SAME_FIELD(engineCount,numClasses) && SAME_FIELD(engineList,classList), "list fields");
++_Static_assert(NV2080_ENGINE_TYPE_LAST <= 128, "engine query capacity");
++_Static_assert(NV2080_ENGINE_TYPE_NVDEC_SIZE == 8 &&
++               NV2080_ENGINE_TYPE_NVDEC0 == 0x13 && NV2080_ENGINE_TYPE_NVDEC1 == 0x14 &&
++               NV2080_ENGINE_TYPE_NVDEC2 == 0x15 && NV2080_ENGINE_TYPE_NVDEC3 == 0x16 &&
++               NV2080_ENGINE_TYPE_NVDEC4 == 0x17 && NV2080_ENGINE_TYPE_NVDEC5 == 0x18 &&
++               NV2080_ENGINE_TYPE_NVDEC6 == 0x19 && NV2080_ENGINE_TYPE_NVDEC7 == 0x1a, "NVDEC types");
+ _Static_assert(NV2080_ENGINE_TYPE_NVENC0 == 0x1b && NV2080_ENGINE_TYPE_NVENC1 == 0x1c &&
+                NV2080_ENGINE_TYPE_NVENC2 == 0x1d, "NVENC types");
+ #ifdef NV2080_ENGINE_TYPE_NVENC3
+-- 
+2.56.1
+

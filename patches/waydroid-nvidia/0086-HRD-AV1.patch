@@ -1,0 +1,130 @@
+From 7bdf80ead0016c24ebe6f46259339d20a91eddbb Mon Sep 17 00:00:00 2001
+From: cagedbird043 <cagedbird043@gmail.com>
+Date: Thu, 24 Dec 2026 12:55:29 +0800
+Subject: [PATCH 86/88] =?utf-8?q?=E6=8C=89=E6=98=BE=E5=BC=8F=20HRD=20?=
+ =?utf-8?q?=E5=8F=82=E6=95=B0=E5=88=9D=E5=A7=8B=E5=8C=96=20AV1=20=E7=A0=81?=
+ =?utf-8?q?=E6=8E=A7=E5=B9=B6=E4=BF=9D=E6=8C=81=E5=B8=A7=E5=A4=B4=E4=B8=80?=
+ =?utf-8?q?=E8=87=B4?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .../native/src/video/enc/encoder.rs           | 51 ++++++++++++++-----
+ 1 file changed, 38 insertions(+), 13 deletions(-)
+
+diff --git a/nvidia-prolapse/driver-source/native/src/video/enc/encoder.rs b/nvidia-prolapse/driver-source/native/src/video/enc/encoder.rs
+index 99d318d..554d55e 100644
+--- a/nvidia-prolapse/driver-source/native/src/video/enc/encoder.rs
++++ b/nvidia-prolapse/driver-source/native/src/video/enc/encoder.rs
+@@ -55,7 +55,7 @@ pub struct EncConfig {
+     pub bitrate: i32,
+     pub max_bitrate: i32,
+     pub vbv_bits: i32,
+-    /// Decoder CPB occupancy in bits at stream start. None starts half full.
++    /// Decoder CPB occupancy in bits at stream start. None keeps the codec default.
+     pub initial_cpb_bits: Option<u32>,
+     pub fps: i32,
+     pub slices: i32,
+@@ -523,11 +523,18 @@ impl Encoder {
+                 *line = Mem::alloc(&mut rm, 1 << 20, 4096, true)?;
+                 line.bytes_mut().fill(0);
+             }
+-            rcproc.copy(0, &AV1_TMPL_RCPROCESS);
+-        } else if c.rc_mode != 0 {
++            if c.rc_mode == 0 || c.initial_cpb_bits.is_none() {
++                rcproc.copy(0, &AV1_TMPL_RCPROCESS);
++            }
++        }
++        if c.rc_mode != 0 && (!av1 || c.initial_cpb_bits.is_some()) {
++            // Explicit AV1 HRD starts with no learned history; the captured
++            // template contains a previous quantizer and an infinite GOP.
+             let ps = rcproc.view_mut::<nvenc_persistent_state_s>(0);
+-            ps.Wpbi = [16, 6, 38];
+-            ps.Whist = [[16; 3], [6; 3], [38; 3]];
++            if !av1 {
++                ps.Wpbi = [16, 6, 38];
++                ps.Whist = ps.Wpbi.map(|w| [w; 3]);
++            }
+             let np = Self::rc_np_cfg(&c);
+             if c.idr_period > 0 {
+                 ps.np = np << 4;
+@@ -1536,6 +1543,16 @@ fn av1_lf_level(q: i32, key: bool) -> i32 {
+     };
+     (((acq * 20723 + 1015158 + (1 << 17)) >> 18) - if key { 4 } else { 0 }).clamp(0, 63)
+ }
++
++// Keep the legacy row controller for clients without HRD. Otherwise honor
++// picture (1/2) versus row (17/18) mode in both hardware and the frame header.
++fn av1_rc_mode(c: &EncConfig) -> i32 {
++    match c.rc_mode {
++        1 | 2 if c.initial_cpb_bits.is_none() => c.rc_mode | 16,
++        mode => mode,
++    }
++}
++
+ impl Encoder {
+     fn setup_av1(
+         &mut self,
+@@ -1689,7 +1706,9 @@ impl Encoder {
+             b[o + 0xc] = i as u8;
+         }
+         if c.rc_mode != 0 {
+-            put32(b, 0x88, get32(b, 0x88) | 0x2000);
++            if av1_rc_mode(c) & 16 != 0 {
++                put32(b, 0x88, get32(b, 0x88) | 0x2000);
++            }
+             let vbr = c.rc_mode == 1 || c.rc_mode == 17;
+             let pixels = c.width as f64 * c.height as f64;
+             let per_frame = c.bitrate as f64 / c.fps as f64;
+@@ -1733,7 +1752,7 @@ impl Encoder {
+             } else {
+                 0
+             };
+-            r.Ravg = (per_frame / pixels * 256.0) as u32;
++            r.Ravg = if vbr { (per_frame / pixels * 256.0) as u32 } else { 0 };
+             r.R = (r.nal_bitrate as f64 / c.fps as f64 / pixels * 256.0) as u32;
+             r.Bmin = if vbr { 0 } else { r.buffersize / 81920 };
+             r.i_size_ratio_x = 1;
+@@ -1794,11 +1813,7 @@ impl Encoder {
+         };
+         let prob_out = self.av1_prob.gpu + if b { self.nslots } else { slot } as u64 * 65536;
+         mthd(words, NVC9B7_SET_APPLICATION_ID, 7);
+-        let rcm = match self.cfg.rc_mode {
+-            1 => 17,
+-            2 => 18,
+-            x => x,
+-        };
++        let rcm = av1_rc_mode(&self.cfg);
+         mthd(
+             words,
+             NVC9B7_SET_CONTROL_PARAMS,
+@@ -2350,7 +2365,7 @@ impl Encoder {
+             tile_cols_log2: self.tile_cols_log2,
+             tile_rows_log2: self.tile_rows_log2,
+             context_update_tile_id: 0,
+-            delta_q_present: self.cfg.rc_mode != 0,
++            delta_q_present: av1_rc_mode(&self.cfg) & 16 != 0,
+             ..Default::default()
+         };
+         for i in 0..7 {
+@@ -2434,6 +2449,16 @@ impl Encoder {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn av1_explicit_hrd_preserves_picture_and_row_control() {
++        for mode in [0, 1, 2, 17, 18] {
++            let mut c = EncConfig { codec: ENC_AV1, rc_mode: mode, ..Default::default() };
++            assert_eq!(av1_rc_mode(&c), if mode == 0 { 0 } else { mode | 16 });
++            c.initial_cpb_bits = Some(0);
++            assert_eq!(av1_rc_mode(&c), mode);
++        }
++    }
++
+     #[test]
+     fn decoder_cpb_occupancy_is_complementary_to_encoder_backlog() {
+         assert_eq!(initial_cpb_fullness(8_000_000, Some(6_000_000)).unwrap(), 32_000_000);
+-- 
+2.56.1
+

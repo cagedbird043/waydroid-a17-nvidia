@@ -1,0 +1,47 @@
+From 465e36a1abd4b76a94cd09d65c15a2b1a94a0830 Mon Sep 17 00:00:00 2001
+From: cagedbird043 <cagedbird043@gmail.com>
+Date: Thu, 24 Dec 2026 11:35:35 +0800
+Subject: [PATCH 83/88] =?utf-8?q?=E6=98=8E=E7=A1=AE=E7=BC=96=E7=A0=81?=
+ =?utf-8?q?=E6=B5=8B=E8=AF=95=E5=B7=A5=E5=85=B7=E5=92=8C=20C=20=E6=8E=A5?=
+ =?utf-8?q?=E5=8F=A3=E7=9A=84=E5=BC=95=E6=93=8E=E9=80=89=E6=8B=A9=E8=AF=AD?=
+ =?utf-8?q?=E4=B9=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+---
+ nvidia-prolapse/driver-source/native/src/bin/nv-venc-test.rs | 3 ++-
+ nvidia-prolapse/driver-source/native/video/nv_venc.h         | 3 ++-
+ 2 files changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/nvidia-prolapse/driver-source/native/src/bin/nv-venc-test.rs b/nvidia-prolapse/driver-source/native/src/bin/nv-venc-test.rs
+index f0f7efb..f49395e 100644
+--- a/nvidia-prolapse/driver-source/native/src/bin/nv-venc-test.rs
++++ b/nvidia-prolapse/driver-source/native/src/bin/nv-venc-test.rs
+@@ -114,7 +114,8 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
+         i += 1;
+     }
+     if a.len() - i != 4 {
+-        eprintln!("usage: nvenc_test [-hevc|-av1] [-cbr KBPS|-vbr KBPS] [-qp QP] [-gop N] [-fps F] [-profile 66|77|100] [-level IDC] W H in.nv12 out");
++        eprintln!("usage: nv-venc-test [-hevc|-av1] [-engine N] [-cbr KBPS|-vbr KBPS] [-qp QP] [-gop N] [-fps F] [-profile 66|77|100] [-level IDC] W H in.nv12 out");
++        eprintln!("  -engine N: zero-based ordinal among enabled NVENC instances (default: 0)");
+         return Ok(2);
+     }
+     c.width = a[i].parse()?;
+diff --git a/nvidia-prolapse/driver-source/native/video/nv_venc.h b/nvidia-prolapse/driver-source/native/video/nv_venc.h
+index 238a3fc..c81da80 100644
+--- a/nvidia-prolapse/driver-source/native/video/nv_venc.h
++++ b/nvidia-prolapse/driver-source/native/video/nv_venc.h
+@@ -141,7 +141,8 @@ typedef struct NvVencOut {
+ 
+ /* Synchronous create; copies cfg, owns a new independent RM device; never accepts
+  * a decode device handle. On every failure *out=NULL. Failure returns TERMINAL.
+- * Uses NVENC0, 8-bit 420, refs=1, depth=1, bframes=0, no AQ/two-pass/HDR.
++ * Uses the first enabled NVENC instance, 8-bit 420, refs=1, depth=1,
++ * bframes=0, no AQ/two-pass/HDR.
+  * CQP defaults: H264/HEVC I=26 P=28, AV1 I=90 P=110. */
+ int32_t nv_venc_sess_create(const NvVencSessCfg *cfg, NvVencSess **out);
+ 
+-- 
+2.56.1
+

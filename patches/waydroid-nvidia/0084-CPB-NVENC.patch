@@ -1,0 +1,98 @@
+From 32f849279a78c6805463e0086fd03679dca3a632 Mon Sep 17 00:00:00 2001
+From: cagedbird043 <cagedbird043@gmail.com>
+Date: Thu, 24 Dec 2026 11:41:13 +0800
+Subject: [PATCH 84/88] =?utf-8?q?=E6=8C=89=E8=A7=A3=E7=A0=81=E7=AB=AF?=
+ =?utf-8?q?=E5=88=9D=E5=A7=8B=20CPB=20=E5=8D=A0=E7=94=A8=E9=87=8F=E8=AE=BE?=
+ =?utf-8?q?=E7=BD=AE=20NVENC=20=E7=A0=81=E6=8E=A7=E7=8A=B6=E6=80=81?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+按缓冲容量与初始占用之差计算编码端积压量，转换为有符号 28.4 定点数。未指定占用量时保持原有半满策略。
+---
+ .../native/src/video/enc/encoder.rs           | 34 ++++++++++++++++---
+ 1 file changed, 30 insertions(+), 4 deletions(-)
+
+diff --git a/nvidia-prolapse/driver-source/native/src/video/enc/encoder.rs b/nvidia-prolapse/driver-source/native/src/video/enc/encoder.rs
+index a439d31..99d318d 100644
+--- a/nvidia-prolapse/driver-source/native/src/video/enc/encoder.rs
++++ b/nvidia-prolapse/driver-source/native/src/video/enc/encoder.rs
+@@ -55,6 +55,8 @@ pub struct EncConfig {
+     pub bitrate: i32,
+     pub max_bitrate: i32,
+     pub vbv_bits: i32,
++    /// Decoder CPB occupancy in bits at stream start. None starts half full.
++    pub initial_cpb_bits: Option<u32>,
+     pub fps: i32,
+     pub slices: i32,
+     pub spin: bool,
+@@ -286,6 +288,18 @@ fn validate_idr_picture(picture: Option<PackedPicture>, idr: bool) -> Result<(),
+     Ok(())
+ }
+ 
++fn initial_cpb_fullness(capacity: i32, initial: Option<u32>) -> Result<i32, EncError> {
++    match initial {
++        None => Ok(capacity.saturating_mul(8)),
++        Some(bits) if (0..=i32::MAX / 16).contains(&capacity) && bits <= capacity as u32 => {
++            // A full decoder CPB gives the encoder the entire budget. NVENC
++            // tracks the complementary backlog in signed 28.4 fixed point.
++            Ok((capacity - bits as i32) * 16)
++        }
++        Some(_) => Err(EncError::InvalidConfig { field: "initial CPB fullness" }),
++    }
++}
++
+ fn rescale_cpb_fullness(fullness: i32, previous: u32, next: u32) -> i32 {
+     if previous == next { return fullness; }
+     // Preserve the accumulated occupancy ratio when changing capacity. Starting
+@@ -337,6 +351,10 @@ impl Encoder {
+             c.qp_p = 0;
+             c.rc_mode = 0;
+         }
++        if c.vbv_bits == 0 {
++            c.vbv_bits = c.bitrate;
++        }
++        let cpb_start = initial_cpb_fullness(c.vbv_bits, c.initial_cpb_bits)?;
+         let mut rm = NvVencDevice::open_on(pci).map_err(|source|EncError::DeviceOpen {source})?;
+         let class = rm
+             .classes
+@@ -426,9 +444,6 @@ impl Encoder {
+         if c.fps == 0 {
+             c.fps = 60;
+         }
+-        if c.vbv_bits == 0 {
+-            c.vbv_bits = c.bitrate;
+-        }
+         if c.max_bitrate == 0 {
+             c.max_bitrate = c.bitrate;
+         }
+@@ -518,7 +533,7 @@ impl Encoder {
+                 ps.np = np << 4;
+                 ps.nb = (c.idr_period - 1 - np) << 4;
+             }
+-            ps.nal_cpb_fullness = (0.5 * c.vbv_bits as f64 * 16.0) as i32;
++            ps.nal_cpb_fullness = cpb_start;
+             ps.vcl_cpb_fullness = ps.nal_cpb_fullness;
+         }
+         let chan = EngineChannel::encode(&rm.device, &rm.space, class, cfg.engine as usize)
+@@ -2419,6 +2434,17 @@ impl Encoder {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn decoder_cpb_occupancy_is_complementary_to_encoder_backlog() {
++        assert_eq!(initial_cpb_fullness(8_000_000, Some(6_000_000)).unwrap(), 32_000_000);
++        assert_eq!(initial_cpb_fullness(5, None).unwrap(), 40);
++        assert_eq!(initial_cpb_fullness(5, Some(0)).unwrap(), 80);
++        assert_eq!(initial_cpb_fullness(5, Some(5)).unwrap(), 0);
++        assert_eq!(initial_cpb_fullness(i32::MAX / 16, Some(0)).unwrap(), i32::MAX - 15);
++        assert!(initial_cpb_fullness(5, Some(6)).is_err());
++        assert!(initial_cpb_fullness(i32::MAX / 16 + 1, Some(1)).is_err());
++    }
++
+     #[test]
+     fn invalid_engine_ordinals_fail_before_device_open() {
+         for engine in [-1, 4] {
+-- 
+2.56.1
+

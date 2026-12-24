@@ -10,9 +10,9 @@
 # The Android system image is not included: waydroid-nvidia-setup downloads it (see post_install).
 
 pkgname=waydroid-a17-nvidia-bin
-pkgver=20261214.1
+pkgver=20261224.1
 pkgrel=1
-_tag=a17-20261214-1
+_tag=a17-20261224-1
 _wn_sha=29ffa3a237b0d79a751748bd9bb82c50dd577808      # waydroid-nvidia v0.2.0-rc10 release notes commit
 _wn_tag=v0.2.0-rc10
 _waydroid_sha=a33a5c0b31d89d6ce687381104b30aff4dd2d330
@@ -22,7 +22,7 @@ arch=('x86_64')
 url="https://github.com/cagedbird043/waydroid-a17-nvidia"
 license=('GPL-3.0-or-later' 'Apache-2.0' 'MIT')
 depends=(
-  'nvrm-abi-data>=20261214'
+  'nvrm-abi-data>=20261224'
   # waydroid runtime (matches extra/waydroid)
   'lxc' 'python' 'python-gbinder>=1.3.0' 'python-gobject' 'nftables' 'dnsmasq'
   'gtk3' 'python-dbus' 'pulse-native-provider'

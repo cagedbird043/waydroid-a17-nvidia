@@ -1,0 +1,238 @@
+From abc695b119d2516ace10ce8114c9aeaedebaec24 Mon Sep 17 00:00:00 2001
+From: cagedbird043 <cagedbird043@gmail.com>
+Date: Thu, 24 Dec 2026 11:28:02 +0800
+Subject: [PATCH 81/88] =?utf-8?q?=E5=90=8C=E6=AD=A5=20detiam=20=E7=9A=84?=
+ =?utf-8?q?=E8=A7=86=E9=A2=91=E7=A0=81=E6=B5=81=E8=A7=A3=E6=9E=90=E4=B8=8E?=
+ =?utf-8?q?=20PRIME=20=E5=A4=A7=E9=A1=B5=E4=BF=AE=E5=A4=8D?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+合入 cagedbird043/nvrm#1，保留独立仓库中的三个原始提交。
+
+git-subtree-dir: nvidia-prolapse/driver-source/native
+git-subtree-split: 7f02ced04aa39ed674579434fb9d440e8dc17620
+---
+ .../driver-source/native/src/rm.rs            | 47 +++++++++++++++----
+ .../driver-source/native/src/video/hdr.rs     | 13 +++++
+ .../driver-source/native/src/video/session.rs | 24 +++++-----
+ 3 files changed, 64 insertions(+), 20 deletions(-)
+
+diff --git a/nvidia-prolapse/driver-source/native/src/rm.rs b/nvidia-prolapse/driver-source/native/src/rm.rs
+index 0980fe6..69abc06 100644
+--- a/nvidia-prolapse/driver-source/native/src/rm.rs
++++ b/nvidia-prolapse/driver-source/native/src/rm.rs
+@@ -497,7 +497,18 @@ impl Device {
+         contiguous: bool,
+         system: bool,
+     ) -> Result<Rc<Memory>> {
+-        self.allocate_placed(requested_size, alignment, contiguous, system, false, None)
++        self.allocate_placed(requested_size, alignment, contiguous, system, AllocationLayout::Plain)
++    }
++
++    /// Vulkan can map the planes of a single PRIME object independently. With
++    /// default (possibly 2 MiB) physical pages on Ada, a plane mapping at a
++    /// 2 MiB VA boundary can fail for a 64 KiB-aligned subrange. Request BIG
++    /// pages explicitly for aligned video output, without enabling compression.
++    pub(crate) fn allocate_prime_output(self: &Rc<Self>, size: usize) -> Result<Rc<Memory>> {
++        if !size.is_multiple_of(BIG_PAGE) {
++            return self.allocate_vram(size);
++        }
++        self.allocate_placed(size, BIG_PAGE, false, false, AllocationLayout::PrimeOutput)
+     }
+     /// Memory that holds one block-linear (DRM modifier) image, uncompressed,
+     /// with the image's PTE kind recorded on the physical allocation: NVOS32
+@@ -537,7 +548,7 @@ impl Device {
+                 self.generic_kind()?
+             )));
+         }
+-        self.allocate_placed(requested_size, alignment, false, system, false, Some(kind))
++        self.allocate_placed(requested_size, alignment, false, system, AllocationLayout::BlockLinear(kind))
+     }
+     /// Device-local memory that is never CPU-mapped or exported. Matches the
+     /// stock 615 request (attr 0x01002000 /
+@@ -559,8 +570,7 @@ impl Device {
+             alignment.max(BIG_PAGE),
+             false,
+             false,
+-            true,
+-            None,
++            AllocationLayout::Compressible,
+         )
+     }
+     /// One GPU-internal pool block (see [`pool_block`]): 2 MiB of device
+@@ -630,8 +640,7 @@ impl Device {
+         alignment: usize,
+         contiguous: bool,
+         system: bool,
+-        compressible: bool,
+-        block_linear_kind: Option<u32>,
++        layout: AllocationLayout,
+     ) -> Result<Rc<Memory>> {
+         if alignment < 4096 || !alignment.is_power_of_two() {
+             return Err(Error::Contract("invalid RM memory alignment".into()));
+@@ -643,6 +652,12 @@ impl Device {
+             .map_err(|e| Error::Io("round RM allocation to CPU pages", e))?;
+         let alignment = alignment.max(self.client.cpu_page_size);
+         let generic_kind = self.generic_kind()?;
++        let compressible = matches!(layout, AllocationLayout::Compressible);
++        let prime = matches!(layout, AllocationLayout::PrimeOutput);
++        let block_linear_kind = match layout {
++            AllocationLayout::BlockLinear(kind) => Some(kind),
++            _ => None,
++        };
+         let (attr, attr2, format) = if compressible {
+             (
+                 compressible_attr(size),
+@@ -653,6 +668,7 @@ impl Device {
+             (
+                 ((if contiguous { 2 } else { 3 }) << 27)
+                     | if system { (1 << 25) | (1 << 29) } else { 0 }
++                    | if prime { 2 << 23 } else { 0 } // NVOS32_ATTR_PAGE_SIZE_BIG
+                     // FORMAT BLOCK_LINEAR (17:16 = 2); COMPR stays NONE.
+                     | if block_linear_kind.is_some() { 2 << 16 } else { 0 },
+                 ((if system { 2 } else { 1 }) << 2) | 1, // SYS: GPU uncached; VRAM: GPU cached. ZBC_PREFER_NO_ZBC.
+@@ -678,6 +694,13 @@ impl Device {
+             if system { 0x3e } else { 0x40 },
+             &mut parameters,
+         )?;
++        if prime && (parameters.attr >> 23) & 3 != 2 {
++            let status = self.client.free(self.handle, handle);
++            return Err(Error::Contract(format!(
++                "RM granted PRIME output attr {:#010x}, expected 64 KiB pages, free: {status:?}",
++                parameters.attr
++            )));
++        }
+         if let Some(kind) = block_linear_kind {
+             // NVOS32 returns the granted PTE kind in `format` and the granted
+             // attributes in `attr` (public nvos.h).
+@@ -716,7 +739,7 @@ impl Device {
+             charge_bar: !system,
+             _mapping_owner: None,
+             compressed: compressible && compression_granted(parameters.attr),
+-            pages: if compressible {
++            pages: if compressible || prime {
+                 PhysicalPages::Big64K
+             } else {
+                 PhysicalPages::Small4K
+@@ -724,14 +747,20 @@ impl Device {
+         }))
+     }
+ }
+-/// RM big page size used for compressible memory and big-page mappings.
++enum AllocationLayout {
++    Plain,
++    BlockLinear(u32),
++    Compressible,
++    PrimeOutput,
++}
++/// RM big page size used for compressible memory, PRIME output and big-page mappings.
+ pub(crate) const BIG_PAGE: usize = 1 << 16;
+ /// Page size of a physical allocation.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub(crate) enum PhysicalPages {
+     /// RM's default (4 KiB) pages.
+     Small4K,
+-    /// 64 KiB big pages (compressible device-local memory).
++    /// 64 KiB big pages (compressible device-local memory or aligned PRIME output).
+     Big64K,
+     /// 2 MiB huge pages, physically contiguous (a GPU-internal pool block).
+     Huge2M,
+diff --git a/nvidia-prolapse/driver-source/native/src/video/hdr.rs b/nvidia-prolapse/driver-source/native/src/video/hdr.rs
+index 030d288..796b5d9 100644
+--- a/nvidia-prolapse/driver-source/native/src/video/hdr.rs
++++ b/nvidia-prolapse/driver-source/native/src/video/hdr.rs
+@@ -63,6 +63,9 @@ pub fn parse_unit(codec: u32, unit: &[u8]) -> VResult<HdrStaticMetadata> {
+         CODEC_H264 | CODEC_HEVC => {
+             for nal in annexb_nals(unit) {
+                 let (is_sei, escaped) = if codec == CODEC_HEVC {
++                    if nal.len() < 2 {
++                        return bitstream("truncated HEVC NAL header");
++                    }
+                     let t = (nal[0] >> 1) & 0x3f;
+                     (nal.len() > 2 && (t == 39 || t == 40), &nal[2..])
+                 } else {
+@@ -432,6 +435,16 @@ mod tests {
+         assert!(parse_unit(CODEC_HEVC, &trunc).is_err());
+     }
+ 
++    #[test]
++    fn hevc_truncated_nal_header_is_a_bitstream_error() {
++        for unit in [&[0, 0, 1, 0x4e][..], &[0, 0, 0, 1, 0x02]] {
++            assert!(matches!(
++                parse_unit(CODEC_HEVC, unit),
++                Err(VideoError::Bitstream(_))
++            ));
++        }
++    }
++
+     fn obu(kind: u32, payload: &[u8]) -> Vec<u8> {
+         let mut out = vec![(kind as u8) << 3 | 0x02]; // has_size_field
+         let mut n = payload.len();
+diff --git a/nvidia-prolapse/driver-source/native/src/video/session.rs b/nvidia-prolapse/driver-source/native/src/video/session.rs
+index 30dceba..9070fac 100644
+--- a/nvidia-prolapse/driver-source/native/src/video/session.rs
++++ b/nvidia-prolapse/driver-source/native/src/video/session.rs
+@@ -302,6 +302,8 @@ pub struct Session {
+     /// HDR static metadata declared by the unit that decoded each surface (a
+     /// show_existing_frame outputs the metadata of the frame it shows).
+     surface_hdr: Vec<HdrStaticMetadata>,
++    /// Only the built-in decoders receive complete elementary-stream units.
++    bitstream_input: bool,
+     /// Last HDR declaration of the stream (carried to pictures of later units).
+     current_hdr: HdrStaticMetadata,
+     /// Set when a unit returned `VideoError::Resize`: the session only drains from
+@@ -349,10 +351,11 @@ impl Session {
+         if class == 0 {
+             return Err(VideoError::Unsupported("GPU exposes no NVDEC class".into()));
+         }
+-        let caps = if custom.is_some() {
+-            super::external_caps(info.codec, class, &dev.engine0)
+-        } else {
++        let bitstream_input = custom.is_none();
++        let caps = if bitstream_input {
+             super::caps(info.codec, class, &dev.engine0)
++        } else {
++            super::external_caps(info.codec, class, &dev.engine0)
+         };
+         if caps.supported == 0 {
+             let why = if let Some(gap) = super::class_gap(info.codec, class) {
+@@ -490,6 +493,7 @@ impl Session {
+             surface_copy: vec![0; surfaces.len()],
+             weave_stage: None,
+             surface_hdr: vec![HdrStaticMetadata::default(); surfaces.len()],
++            bitstream_input,
+             current_hdr: HdrStaticMetadata::default(),
+             resize_needed: None,
+             shown: 0,
+@@ -592,13 +596,11 @@ impl Session {
+         self.poll_status()?;
+         let shown_before = self.shown;
+         if !data.is_empty() {
+-            // HDR static metadata is stream syntax (SEI / metadata OBU), not engine
+-            // state: parse it before any decoder state changes and attach it to the
+-            // pictures this unit produces. Declarations persist: a stream usually
+-            // declares the mastering display / content light level once, and every later
+-            // picture is displayed with them until a new declaration replaces the group.
+-            let declared = super::hdr::parse_unit(self.info.codec, data)?;
+-            self.current_hdr.merge(declared);
++            // Parameter-driven frontends supply slices or tiles. Scanning those bytes
++            // as complete SEI/OBU syntax can invent HDR declarations or reject a frame.
++            if self.bitstream_input {
++                self.current_hdr.merge(super::hdr::parse_unit(self.info.codec, data)?);
++            }
+             let hdr = self.current_hdr;
+             let need = self.codec.surfaces_needed(data)?;
+             let free = self.free_surfaces().len();
+@@ -1205,7 +1207,7 @@ impl OutputAllocator {
+         if size == 0 {
+             return Err(VideoError::Invalid("empty output allocation".into()));
+         }
+-        let memory = self.device.allocate_vram(size)?;
++        let memory = self.device.allocate_prime_output(size)?;
+         let mut mapping = memory.map()?;
+         let zero = vec![0u8; size.min(65536)];
+         let mut offset = 0;
+-- 
+2.56.1
+

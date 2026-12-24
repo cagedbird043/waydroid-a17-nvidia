@@ -1,0 +1,320 @@
+From 97f14e28d2ef90334f9cc76fecf1a76a8d44dcfa Mon Sep 17 00:00:00 2001
+From: cagedbird043 <cagedbird043@gmail.com>
+Date: Thu, 24 Dec 2026 11:29:44 +0800
+Subject: [PATCH 82/88] =?utf-8?q?=E6=8C=89=20RM=20=E6=9E=9A=E4=B8=BE?=
+ =?utf-8?q?=E9=80=89=E6=8B=A9=20NVENC=20=E5=AE=9E=E4=BE=8B=E5=B9=B6?=
+ =?utf-8?q?=E7=BB=9F=E4=B8=80=E9=80=9A=E9=81=93=E5=92=8C=E5=AF=B9=E8=B1=A1?=
+ =?utf-8?q?=E7=BB=91=E5=AE=9A?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+使用启用引擎的逻辑序号，在缺少 NVENC0 时选择实际可用的物理实例。
+为 GET_ENGINES 增加双 ABI 线格式校验和稀疏引擎回归用例。
+
+Refs: cagedbird043/nvrm#2
+---
+ .../driver-source/native/src/compat.rs        |  9 ++++
+ .../driver-source/native/src/video/channel.rs | 52 +++++++++++++++++--
+ .../native/src/video/enc/encoder.rs           | 26 ++++------
+ .../driver-source/native/src/video/enc/mod.rs |  2 +-
+ .../driver-source/native/src/video/session.rs |  4 +-
+ .../driver-source/native/src/video/venc.rs    |  8 +--
+ .../driver-source/native/tools/probe-video.py | 14 +++++
+ 7 files changed, 88 insertions(+), 27 deletions(-)
+
+diff --git a/nvidia-prolapse/driver-source/native/src/compat.rs b/nvidia-prolapse/driver-source/native/src/compat.rs
+index 96f8cb8..7d04472 100644
+--- a/nvidia-prolapse/driver-source/native/src/compat.rs
++++ b/nvidia-prolapse/driver-source/native/src/compat.rs
+@@ -190,6 +190,14 @@ impl Compat {
+                 })
+     }
+     pub(crate) fn control_layout(&self, command: u32) -> Result<&'static str> {
++        // GET_ENGINES uses the same count + aligned NvP64 wire as GET_CLASSLIST.
++        // probe-video.py checks this equivalence on both ABIs without changing
++        // the fingerprint of deployed maps.
++        if command == 0x20800123 {
++            let layout = self.control_layout(0x800201)?;
++            self.require_same_layout(layout)?;
++            return Ok(layout);
++        }
+         let (constant, layout) = match command {
+             0x20800301 => (
+                 "NV2080_CTRL_CMD_EVENT_SET_NOTIFICATION",
+@@ -1003,6 +1011,7 @@ mod tests {
+             control!(0x205, abi::GpuInfo::default());
+             control!(0xd01, [1u32, 0, 0]);
+             control!(0x800201, abi::ClassList::default());
++            control!(0x20800123, abi::ClassList::default());
+             control!(0x801c02, crate::video::BspCapsV2::default());
+             control!(0x20800110, [0u32; 17]);
+             control!(0x20800403, 0u64);
+diff --git a/nvidia-prolapse/driver-source/native/src/video/channel.rs b/nvidia-prolapse/driver-source/native/src/video/channel.rs
+index 1eae522..7adbb6c 100644
+--- a/nvidia-prolapse/driver-source/native/src/video/channel.rs
++++ b/nvidia-prolapse/driver-source/native/src/video/channel.rs
+@@ -8,7 +8,7 @@
+ //! Stock reference (NVDEC): per-picture submission order and status
+ //! handling, stock libnvcuvid 615.71.09 at ELF 0x141d50; stock waits on its
+ //! own shared semaphore between the two NVDEC engines, we use one engine.
+-//! NVENC: the same channel sequence with engineType NVENC0 and the object
++//! NVENC: the same channel sequence with an enumerated runlist and the object
+ //! bound on subchannel 0 (mickys/nvenc docs/design.md "M1 notes", MIT).
+ use super::{VResult, VideoError};
+ use crate::{
+@@ -18,9 +18,20 @@ use crate::{
+ };
+ use std::{os::fd::AsRawFd, rc::Rc, time::Duration};
+ 
+-pub const NV2080_ENGINE_TYPE_NVDEC0: u32 = 0x13;
+-/// cl2080_notification.h: NV2080_ENGINE_TYPE_NVENC0 = MSENC = 0x1b.
+-pub const NV2080_ENGINE_TYPE_NVENC0: u32 = 0x1b;
++const NV2080_ENGINE_TYPE_NVDEC0: u32 = 0x13;
++// cl2080_notification.h: NVENC3 is not contiguous with NVENC0..2.
++const NVENC_TYPES: [u32; 4] = [0x1b, 0x1c, 0x1d, 0x3f];
++
++fn nvenc_binding(engines: &[u32], ordinal: usize) -> VResult<(u32, u32)> {
++    NVENC_TYPES.iter().enumerate()
++        .filter(|(_, ty)| engines.contains(ty))
++        .nth(ordinal)
++        .map(|(instance, &ty)| (ty, instance as u32))
++        .ok_or_else(|| VideoError::Unsupported(format!(
++            "NVENC ordinal {ordinal} unavailable in RM engine list {engines:#x?}"
++        )))
++}
++
+ const ENTRIES: usize = 1024;
+ const COMMAND_BYTES: usize = 65536;
+ 
+@@ -47,14 +58,34 @@ pub struct EngineChannel {
+ }
+ 
+ impl EngineChannel {
++    pub fn decode(device: &Rc<Device>, space: &AddressSpace, class: u32) -> VResult<Self> {
++        Self::new(device, space, NV2080_ENGINE_TYPE_NVDEC0, 0, class, 4)
++    }
++
++    pub fn encode(device: &Rc<Device>, space: &AddressSpace, class: u32, ordinal: usize) -> VResult<Self> {
++        // GET_ENGINES checks the supplied capacity before writing the list.
++        let mut engines = [0u32; 128];
++        let mut query = crate::abi::ClassList {
++            count: engines.len() as u32,
++            classes: engines.as_mut_ptr() as u64,
++            ..Default::default()
++        };
++        device.client.control(device.subdevice, 0x20800123, &mut query)?;
++        let list = engines.get(..query.count as usize)
++            .ok_or_else(|| VideoError::DeviceLost("invalid RM engine count".into()))?;
++        let (engine, instance) = nvenc_binding(list, ordinal)?;
++        Self::new(device, space, engine, instance, class, 0)
++    }
++
+     /// `engine`: NV2080_ENGINE_TYPE_* of the runlist; `class`: the engine
+     /// object (NVDEC 0xc9b0.., NVENC 0xc9b7..), allocated with
+     /// NV_BSP/NV_MSENC_ALLOCATION_PARAMETERS (same layout); `subchannel`: where
+     /// SET_OBJECT binds it (NVDEC 4 as stock, NVENC 0).
+-    pub fn new(
++    fn new(
+         device: &Rc<Device>,
+         space: &AddressSpace,
+         engine: u32,
++        engine_instance: u32,
+         class: u32,
+         subchannel: u32,
+     ) -> VResult<Self> {
+@@ -134,6 +165,7 @@ impl EngineChannel {
+         }
+         let mut engine_params = crate::abi::VideoDecoder {
+             size: std::mem::size_of::<crate::abi::VideoDecoder>() as u32,
++            engine_instance,
+             ..Default::default()
+         };
+         let engine_object = Object::new(
+@@ -327,6 +359,16 @@ impl Drop for EngineChannel {
+ mod tests {
+     use super::nvdec_usermode_class;
+     #[test]
++    fn nvenc_runlist_and_object_use_the_same_physical_instance() {
++        use super::nvenc_binding;
++        assert_eq!(nvenc_binding(&[0x13, 0x1c], 0).unwrap(), (0x1c, 1));
++        assert_eq!(nvenc_binding(&[0x3f, 0x1d, 0x1b], 0).unwrap(), (0x1b, 0));
++        assert_eq!(nvenc_binding(&[0x3f, 0x1d, 0x1d], 0).unwrap(), (0x1d, 2));
++        assert_eq!(nvenc_binding(&[0x3f, 0x1d, 0x1d], 1).unwrap(), (0x3f, 3));
++        assert!(nvenc_binding(&[0x13, 0x1e], 0).is_err());
++        assert!(nvenc_binding(&[0x1c], 1).is_err());
++    }
++    #[test]
+     fn fence_timeout_keeps_structured_ticket() {
+         use std::os::fd::AsRawFd;
+         let (reader,_writer)=std::os::unix::net::UnixStream::pair().unwrap();
+diff --git a/nvidia-prolapse/driver-source/native/src/video/enc/encoder.rs b/nvidia-prolapse/driver-source/native/src/video/enc/encoder.rs
+index 5d4f152..a439d31 100644
+--- a/nvidia-prolapse/driver-source/native/src/video/enc/encoder.rs
++++ b/nvidia-prolapse/driver-source/native/src/video/enc/encoder.rs
+@@ -5,7 +5,7 @@ use super::{
+     tmpl_hevc::*,
+ };
+ use crate::video::{
+-    channel::{EngineChannel, NV2080_ENGINE_TYPE_NVENC0},
++    channel::EngineChannel,
+     venc::{NvVencDevice, NvVencMemory},
+     VResult, VideoError,
+ };
+@@ -48,6 +48,7 @@ pub struct EncConfig {
+     pub max_qp: Option<u8>,
+     pub num_refs: i32,
+     pub dpb_extra: i32,
++    /// Zero-based ordinal among enabled NVENC engines, in physical instance order.
+     pub engine: i32,
+     pub idr_period: i32,
+     pub rc_mode: i32,
+@@ -316,9 +317,8 @@ impl Encoder {
+         Self::open_checked(cfg,pci).map_err(Into::into)
+     }
+     pub(crate) fn open_checked(cfg:&EncConfig,pci:Option<[u32;4]>)->Result<Self,EncError> {
+-        // The host C core's rm_shim.c chan_create supports NVENC0 only.
+-        if cfg.engine != 0 {
+-            return Err(EncError::UnsupportedConfig {feature:"only NVENC0 is supported"});
++        if !(0..4).contains(&cfg.engine) {
++            return Err(EncError::InvalidConfig {field:"engine"});
+         }
+         if cfg.width <= 0 || cfg.height <= 0 {
+             return Err(EncError::InvalidConfig {field:"dimensions"});
+@@ -521,7 +521,7 @@ impl Encoder {
+             ps.nal_cpb_fullness = (0.5 * c.vbv_bits as f64 * 16.0) as i32;
+             ps.vcl_cpb_fullness = ps.nal_cpb_fullness;
+         }
+-        let chan = EngineChannel::new(&rm.device, &rm.space, NV2080_ENGINE_TYPE_NVENC0, class, 0)
++        let chan = EngineChannel::encode(&rm.device, &rm.space, class, cfg.engine as usize)
+             .map_err(|source|EncError::ChannelInit {stage:"channel/timeline construction",source})?;
+         let av1_hq = av1 && (cfg.quality || cfg.bframes > 0);
+         let assembly_capacity = bs[0].size.checked_mul(2).and_then(|n| n.checked_add(65536))
+@@ -2420,16 +2420,12 @@ mod tests {
+     use super::*;
+ 
+     #[test]
+-    fn other_engines_match_host_c_shim_rejection() {
+-        let cfg = EncConfig {
+-            engine: 1,
+-            width: 642,
+-            height: 362,
+-            ..Default::default()
+-        };
+-        assert!(
+-            matches!(Encoder::open(&cfg), Err(VideoError::Unsupported(message)) if message == "only NVENC0 is supported")
+-        );
++    fn invalid_engine_ordinals_fail_before_device_open() {
++        for engine in [-1, 4] {
++            let cfg = EncConfig { engine, width: 642, height: 362, ..Default::default() };
++            assert!(matches!(Encoder::open_checked(&cfg, None),
++                Err(EncError::InvalidConfig { field: "engine" })));
++        }
+     }
+ 
+     #[test]
+diff --git a/nvidia-prolapse/driver-source/native/src/video/enc/mod.rs b/nvidia-prolapse/driver-source/native/src/video/enc/mod.rs
+index 56e0591..25a6a0a 100644
+--- a/nvidia-prolapse/driver-source/native/src/video/enc/mod.rs
++++ b/nvidia-prolapse/driver-source/native/src/video/enc/mod.rs
+@@ -9,7 +9,7 @@
+ //! `headers`, `av1_config`, `wait`, and `av1_show_existing` append to reusable
+ //! caller-owned byte vectors. Input-plane strides are in bytes, including P010
+ //! and X444 (little-endian 16-bit samples with the ten bits in the high bits).
+-//! Only NVENC0 is exposed, matching the host C core's RM shim.
++//! Engine zero selects the first enabled NVENC instance, not necessarily NVENC0.
+ //! [`Encoder::ext_input`] accepts an input GPU VA in the session address space.
+ //! `ENC_DUMP_SETUP=DIR` writes each complete 4096-byte setup as `encN.bin`.
+ //!
+diff --git a/nvidia-prolapse/driver-source/native/src/video/session.rs b/nvidia-prolapse/driver-source/native/src/video/session.rs
+index 9070fac..d459525 100644
+--- a/nvidia-prolapse/driver-source/native/src/video/session.rs
++++ b/nvidia-prolapse/driver-source/native/src/video/session.rs
+@@ -13,7 +13,7 @@
+ //!   copy engine understands through SET_SRC_BLOCK_SIZE.GOB_KIND (measured
+ //!   2026-10-14, see video/README.md).
+ use super::{
+-    channel::{wait_sync_file, EngineChannel, NV2080_ENGINE_TYPE_NVDEC0},
++    channel::{wait_sync_file, EngineChannel},
+     hdr::HdrStaticMetadata,
+     open_render_node, open_rm, Allocator, BuildContext, CodecDecoder, DecodeJob, Job, NvdecGen,
+     PictureInfo, SurfaceLayout, SurfaceRef, VResult, VideoDevice, VideoError, FORMAT_NV12,
+@@ -449,7 +449,7 @@ impl Session {
+         let (device, _) = open_rm(Some(dev.pci))?;
+         let drm = open_render_node(dev.pci)?;
+         let space = AddressSpace::new(&device)?;
+-        let nvdec = EngineChannel::new(&device, &space, NV2080_ENGINE_TYPE_NVDEC0, class, 4)?;
++        let nvdec = EngineChannel::decode(&device, &space, class)?;
+         let copy = CopyEngine::new(&device, &space)?;
+         let mut side = Vec::new();
+         codec.allocate(
+diff --git a/nvidia-prolapse/driver-source/native/src/video/venc.rs b/nvidia-prolapse/driver-source/native/src/video/venc.rs
+index f08b14f..063dcc8 100644
+--- a/nvidia-prolapse/driver-source/native/src/video/venc.rs
++++ b/nvidia-prolapse/driver-source/native/src/video/venc.rs
+@@ -1,10 +1,10 @@
+ //! C ABI for the NVENC encoder core (video/nv_venc.h): the RM services it needs
+-//! (memory with CPU and GPU mappings, a channel on NVENC0 with its engine
++//! (memory with CPU and GPU mappings, a channel on the first available NVENC engine,
+ //! object, submission and completion) on top of this crate's RM client. The
+ //! picture setups and methods are the core's; this side only owns kernel
+ //! objects and their lifetimes.
+ use super::{
+-    channel::{EngineChannel, NV2080_ENGINE_TYPE_NVENC0},
++    channel::EngineChannel,
+     ffi::{guard, null},
+     open_render_node, open_rm, VResult, VideoError,
+ };
+@@ -199,7 +199,7 @@ pub unsafe extern "C" fn nv_venc_mem_free(d: *mut NvVencDevice, id: u64) {
+     });
+ }
+ 
+-/// A channel on NVENC0 with an engine object of `class`, bound on subchannel 0.
++/// A channel on the first available NVENC with `class` bound on subchannel 0.
+ ///
+ /// # Safety
+ /// Valid device; `out` writable.
+@@ -212,7 +212,7 @@ pub unsafe extern "C" fn nv_venc_channel_create(
+     guard(|| {
+         null(out, "out")?;
+         let d = dev(d)?;
+-        let ch = EngineChannel::new(&d.device, &d.space, NV2080_ENGINE_TYPE_NVENC0, class, 0)?;
++        let ch = EngineChannel::encode(&d.device, &d.space, class, 0)?;
+         let id = d.id();
+         d.channels.insert(id, ch);
+         // SAFETY: checked non-NULL.
+diff --git a/nvidia-prolapse/driver-source/native/tools/probe-video.py b/nvidia-prolapse/driver-source/native/tools/probe-video.py
+index e6d39da..29ece41 100644
+--- a/nvidia-prolapse/driver-source/native/tools/probe-video.py
++++ b/nvidia-prolapse/driver-source/native/tools/probe-video.py
+@@ -67,6 +67,7 @@ def one(tag):
+             assert len(have) == 1, (tag, path, have)
+             return have[0]
+         headers = ['nvos.h', 'nvmisc.h', 'class/cl2080.h'] + [pick(q[0]) for q in QUERIES if not isinstance(q[0], str)]
++        headers += ['ctrl/ctrl0080/ctrl0080gpu.h', 'ctrl/ctrl2080/ctrl2080gpu.h']
+         for header in headers:
+             copy(header)
+         keys = []
+@@ -94,6 +95,19 @@ def one(tag):
+                     value(constant, constant)
+             found[cmd] = (typ, fields, constants, present)
+         source = '#include <stddef.h>\n' + ''.join('#include <' + h + '>\n' for h in headers)
++        source += '''
++typedef NV2080_CTRL_GPU_GET_ENGINES_PARAMS Engines;
++typedef NV0080_CTRL_GPU_GET_CLASSLIST_PARAMS Classes;
++_Static_assert(NV2080_CTRL_CMD_GPU_GET_ENGINES == 0x20800123, "engine query");
++_Static_assert(sizeof(Engines) == sizeof(Classes) && _Alignof(Engines) == _Alignof(Classes), "list ABI");
++#define SAME_FIELD(a,b) (offsetof(Engines,a) == offsetof(Classes,b) && sizeof(((Engines*)0)->a) == sizeof(((Classes*)0)->b))
++_Static_assert(SAME_FIELD(engineCount,numClasses) && SAME_FIELD(engineList,classList), "list fields");
++_Static_assert(NV2080_ENGINE_TYPE_NVENC0 == 0x1b && NV2080_ENGINE_TYPE_NVENC1 == 0x1c &&
++               NV2080_ENGINE_TYPE_NVENC2 == 0x1d, "NVENC types");
++#ifdef NV2080_ENGINE_TYPE_NVENC3
++_Static_assert(NV2080_ENGINE_TYPE_NVENC3 == 0x3f, "NVENC3 type");
++#endif
++'''
+         source += 'const unsigned int probe[] __attribute__((section(".vdabi"),used)) = {' + ','.join(exprs or ['0']) + '};\n'
+         src = tmp / 'probe.c'
+         src.write_text(source)
+-- 
+2.56.1
+

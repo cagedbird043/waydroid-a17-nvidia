@@ -1,6 +1,6 @@
 {
-  "path": "nvidia/build/native-a17-r620-20261214",
-  "build_record_sha256": "8aee37ad39423cb513858f4a63716ed92b0ded09408a41cccf8ed4c51a495f4c",
-  "release": "v0.2.0-rc11-a17-r620-20261214",
-  "nvk_commit": "7930c740ba9c0e346bad121f303757259dfafd6f"
+  "path": "nvidia/build/native-a17-video-20261224",
+  "build_record_sha256": "bf86ce5a36be048ca270ed447e5e946c1a1340b4cb879ffa7bcd2839793cb1f4",
+  "release": "v0.2.0-rc11-a17-video-20261224",
+  "nvk_commit": "f12665e2423393c5d271c8ebf9cf41e1c4731ecc"
 }

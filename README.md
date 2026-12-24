@@ -43,7 +43,8 @@ KDE window.
 | 🔓 | **Root** | KernelSU on the host kernel, with modules (Zygisk Next, LSPosed and friends). |
 | 🛒 | **Google apps** | Use ATV's GAPPS system image; Play Store is certified. |
 
-The `nvrm-abi-data` package adds exact NVIDIA releases including **620.85.02** to the existing Mesa **26.2.6** stack.
+The Mesa **26.2.6** stack now selects available NVDEC and NVENC engines instead of assuming instance zero.
+`nvrm-abi-data` adds dual-ABI mappings for **580.196.11**, **595.112.13** and **621.73.07**.
 After updating the driver or compatibility data, run `sudo waydroid-nvidia-setup` against the loaded module.
 Releases with verified identical layouts can use new data without rebuilding the vendor image.
 
@@ -173,7 +174,8 @@ Waydroid 里的 LineageOS 24.0（Android 17），显卡、视频引擎、root �
 | 🔓 | **Root** | 宿主内核上的 KernelSU，支持模块（Zygisk Next、LSPosed 等）。 |
 | 🛒 | **Google 应用** | 用 ATV 的 GAPPS system 镜像，Play 商店已认证。 |
 
-`nvrm-abi-data` 为现有 Mesa **26.2.6** 栈增加包括 **620.85.02** 在内的精确版本支持。
+Mesa **26.2.6** 栈现在按实际可用的 NVDEC、NVENC 实例选择引擎，不再假定零号实例可用。
+`nvrm-abi-data` 新增 **580.196.11**、**595.112.13** 和 **621.73.07** 的双 ABI 映射。
 更新驱动或兼容数据后，运行 `sudo waydroid-nvidia-setup` 按已加载的模块重新验收。
 经测量确认布局相同的新版本可以只更新数据，无需重新构建 vendor 镜像。
 

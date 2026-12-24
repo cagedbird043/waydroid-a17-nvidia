@@ -1,0 +1,80 @@
+From f12665e2423393c5d271c8ebf9cf41e1c4731ecc Mon Sep 17 00:00:00 2001
+From: cagedbird043 <cagedbird043@gmail.com>
+Date: Thu, 24 Dec 2026 12:55:29 +0800
+Subject: [PATCH 88/88] =?utf-8?q?=E6=B7=BB=E5=8A=A0=E6=95=85=E9=9A=9C?=
+ =?utf-8?q?=E6=8A=A5=E5=91=8A=E8=A1=A8=E5=8D=95=E5=92=8C=E5=90=88=E5=B9=B6?=
+ =?utf-8?q?=E8=AF=B7=E6=B1=82=E6=A8=A1=E6=9D=BF?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .../.github/ISSUE_TEMPLATE/bug_report.yml     | 30 +++++++++++++++++++
+ .../native/.github/ISSUE_TEMPLATE/config.yml  |  1 +
+ .../native/.github/pull_request_template.md   |  9 ++++++
+ 3 files changed, 40 insertions(+)
+ create mode 100644 nvidia-prolapse/driver-source/native/.github/ISSUE_TEMPLATE/bug_report.yml
+ create mode 100644 nvidia-prolapse/driver-source/native/.github/ISSUE_TEMPLATE/config.yml
+ create mode 100644 nvidia-prolapse/driver-source/native/.github/pull_request_template.md
+
+diff --git a/nvidia-prolapse/driver-source/native/.github/ISSUE_TEMPLATE/bug_report.yml b/nvidia-prolapse/driver-source/native/.github/ISSUE_TEMPLATE/bug_report.yml
+new file mode 100644
+index 0000000..d4e427d
+--- /dev/null
++++ b/nvidia-prolapse/driver-source/native/.github/ISSUE_TEMPLATE/bug_report.yml
+@@ -0,0 +1,30 @@
++name: RM bug report
++description: Report a compatibility, memory, submission, graphics or video failure.
++body:
++  - type: markdown
++    attributes:
++      value: |
++        For questions or ideas, open a blank issue. Reports are public.
++        Remove credentials, personal details and identifiers. Report suspected vulnerabilities privately, not here.
++  - type: textarea
++    id: environment
++    attributes:
++      label: Environment
++      description: |
++        Include the nvrm revision, OS, process ABI and NVIDIA module flavor (open or proprietary).
++        For GPU, loaded driver, ABI and video engines, paste `cargo run --bin nv-native-check -- --info` output if safe, or describe them manually.
++    validations:
++      required: true
++  - type: textarea
++    id: reproduction
++    attributes:
++      label: Steps, expected result and actual result
++      description: Name the caller and failing operation. Include a minimal command or call sequence if safe. Do not repeat a GPU hang or reset to gather logs. Mention the last working version if known.
++    validations:
++      required: true
++  - type: textarea
++    id: evidence
++    attributes:
++      label: Short redacted excerpt (optional)
++      description: Paste the first relevant error, RM status or Xid code. Omit device UUIDs, memory dumps and raw traces.
++      render: text
+diff --git a/nvidia-prolapse/driver-source/native/.github/ISSUE_TEMPLATE/config.yml b/nvidia-prolapse/driver-source/native/.github/ISSUE_TEMPLATE/config.yml
+new file mode 100644
+index 0000000..0086358
+--- /dev/null
++++ b/nvidia-prolapse/driver-source/native/.github/ISSUE_TEMPLATE/config.yml
+@@ -0,0 +1 @@
++blank_issues_enabled: true
+diff --git a/nvidia-prolapse/driver-source/native/.github/pull_request_template.md b/nvidia-prolapse/driver-source/native/.github/pull_request_template.md
+new file mode 100644
+index 0000000..da630e2
+--- /dev/null
++++ b/nvidia-prolapse/driver-source/native/.github/pull_request_template.md
+@@ -0,0 +1,9 @@
++<!-- Keep vulnerability reports private. Remove secrets and personal data from examples and logs. -->
++
++## What changed and why?
++
++## Verification
++
++- Baseline: <!-- Name the base revision and affected callers. Note any ABI, driver compatibility or feature changes. -->
++- Checks and results: <!-- Separate offline checks from hardware runs. List the GPU, exact driver, target ABIs and operations actually exercised. -->
++- Not tested: <!-- State any gaps and why, including if no tests ran. -->
+-- 
+2.56.1
+

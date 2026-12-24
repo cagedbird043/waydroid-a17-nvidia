@@ -10,7 +10,7 @@
 | `external_wayland-protocols` | `external/wayland-protocols` | https://android.googlesource.com/platform/external/wayland-protocols | AOSP | `2dabfe6879b2` | 3 |
 | `device_waydroid_waydroid` | `device/waydroid/waydroid` | https://github.com/WayDroid-ATV/android_device_waydroid_waydroid | lineage-24.0 | `ce2f57ee2768` | 4 |
 | `vendor_waydroid_init` | `vendor/waydroid/init` | https://github.com/WayDroid-ATV/android_vendor_waydroid_init | main | `e97b43d97f70` | 2 |
-| `waydroid-nvidia` | `../nvidia/waydroid-nvidia` | https://github.com/Shiro836/waydroid-nvidia | public-test | `29ffa3a237b0` | 80 |
+| `waydroid-nvidia` | `../nvidia/waydroid-nvidia` | https://github.com/Shiro836/waydroid-nvidia | public-test | `29ffa3a237b0` | 88 |
 | `build_soong` | `build/soong` | https://github.com/LineageOS/android_build_soong | lineage-24.0 | `d40efa6ca919` | 1 |
 | `build_blueprint` | `build/blueprint` | https://android.googlesource.com/platform/build/blueprint | AOSP | `7f2058de8155` | 1 |
 
